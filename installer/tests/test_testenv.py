@@ -1055,6 +1055,33 @@ class TrackedFilesTest(unittest.TestCase):
             files = testenv._tracked_files(d, testenv.GAIA_SYNC_EXCLUDE)
             self.assertEqual(sorted(files), [".gitignore", "tests/new/NewTest.php", "tracked.php"])
 
+    def test_tracked_docs_markdown_is_selected_but_other_docs_are_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+            git("init", "-q")
+            (Path(d) / "docs" / "ui").mkdir(parents=True)
+            (Path(d) / "docs" / "ui" / "design-system.md").write_text("# ds")
+            (Path(d) / "docs" / "ui" / "shot.png").write_text("x")
+            git("add", "docs")
+            (Path(d) / "docs" / "local.md").write_text("untracked")
+            files = testenv._tracked_files(d, testenv.SYNC_EXCLUDE, testenv.SYNC_TRACKED_ONLY)
+            self.assertEqual(files, ["docs/ui/design-system.md"])
+            self.assertEqual(testenv._tracked_files(d, testenv.SYNC_EXCLUDE), [])
+
+    def test_only_the_prometheus_container_syncs_tracked_docs(self):
+        self.assertEqual(testenv.PrometheusTestContainer.tracked_only, testenv.SYNC_TRACKED_ONLY)
+        self.assertIsNone(testenv.GaiaTestContainer.tracked_only)
+
+    def test_a_tracked_doc_deleted_from_the_tree_is_still_listed(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "-C", d, "init", "-q"], check=True, capture_output=True)
+            (Path(d) / "docs").mkdir()
+            (Path(d) / "docs" / "a.md").write_text("x")
+            subprocess.run(["git", "-C", d, "add", "docs"], check=True, capture_output=True)
+            (Path(d) / "docs" / "a.md").unlink()
+            files = testenv._tracked_files(d, testenv.SYNC_EXCLUDE, testenv.SYNC_TRACKED_ONLY)
+            self.assertEqual(files, ["docs/a.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
