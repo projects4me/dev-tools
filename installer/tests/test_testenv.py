@@ -82,6 +82,35 @@ class JobsCapTest(unittest.TestCase):
         self.assertIn(f"JOBS={testenv.PROMETHEUS_JOBS}", run)
 
 
+class TestCommandTest(unittest.TestCase):
+    def box(self, packages, **kw):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "package.json").write_text(json.dumps({"devDependencies": packages}), encoding="utf-8")
+        return testenv.PrometheusTestContainer(d, d, **kw)
+
+    def test_unfiltered_run_with_ember_exam_runs_in_parallel(self):
+        cmd = self.box({"ember-exam": "9"}).test_command()
+        self.assertEqual(cmd[-5:], ["exam", "--path", testenv.BUILD_DIR, "--load-balance", "--parallel=2"])
+
+    def test_parallel_count_comes_from_the_box(self):
+        self.assertIn("--parallel=3", self.box({"ember-exam": "9"}, parallel=3).test_command())
+
+    def test_ember_test_without_exam_filter_or_parallel(self):
+        for box, flt in ((self.box({}), None), (self.box({"ember-exam": "9"}), "role"),
+                         (self.box({"ember-exam": "9"}, parallel=1), None)):
+            cmd = box.test_command(flt)
+            self.assertIn("test", cmd)
+            self.assertNotIn("exam", cmd)
+        self.assertEqual(self.box({"ember-exam": "9"}).test_command("role")[-2:], ["--filter", "role"])
+
+    def test_kill_stops_ember_exam_too(self):
+        calls = []
+        with mock.patch.object(testenv, "_docker", lambda *a, **k: calls.append(a)):
+            testenv.PrometheusTestContainer(".", Path(".")).kill_tests()
+        self.assertIn("[e]mber exam", calls[0][-1])
+
+
 class MemoryLimitTest(unittest.TestCase):
     def test_sizes(self):
         self.assertEqual(testenv.memory_bytes("4.5g"), 4831838208)

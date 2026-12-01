@@ -185,6 +185,8 @@ def api(src, api_filter=None, prepare=True, slot=None):
 
 # "p4m: killed [oom|stopped|killed]: ...": printed by p4m test ember (installer/testenv.py KILLED_LINE)
 KILLED_MARKER = re.compile(r"^p4m: killed \[(\w+)\]:", re.M)
+# ember exam prefixes failure names with partition / browser; strip it so names match a plain run
+EXAM_PREFIX = re.compile(r"^(?:Exam Partition \d+ - )?(?:Browser Id \d+ - )?")
 KILLED_CAUSES = {"oom": "out of memory (limit: PROMETHEUS_TEST_MEMORY in p4m.env)",
                  "stopped": "the test container was stopped during the run",
                  "killed": "SIGKILL, not from the out-of-memory killer"}
@@ -213,7 +215,8 @@ def ember(src, qunit_filter=None):
     passed = _int(re.search(r"^# pass\s+(\d+)", out, flags=re.M))
     failed = _int(re.search(r"^# fail\s+(\d+)", out, flags=re.M))
     # "not ok 340 Chrome 97.0 - [41 ms] - Integration | Component | role/card: it renders"
-    failures = [m.strip() for m in re.findall(r"^not ok \d+ .*? - (?:\[[^\]]*\] - )?(.*)$", out, flags=re.M)]
+    failures = [EXAM_PREFIX.sub("", m.strip())
+                for m in re.findall(r"^not ok \d+ .*? - (?:\[[^\]]*\] - )?(.*)$", out, flags=re.M)]
     killed = KILLED_MARKER.search(out)
     if killed:
         # the partial results say nothing: never a pass, never matched against known failures

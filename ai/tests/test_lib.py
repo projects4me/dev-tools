@@ -158,8 +158,18 @@ class JudgeTest(unittest.TestCase):
                                      set())[0])
         self.assertFalse(tests.judge(self.r(suite="ember", rc=0, interrupted=True), set())[0])
 
+    def test_ember_exam_prefix_is_stripped_from_failure_names(self):
+        out = ("not ok 1 Chrome 120.0 - [12 ms] - Exam Partition 2 - Browser Id 1 - Unit | a: it works\n"
+               "not ok 2 Chrome 120.0 - [3 ms] - Exam Partition 1 - Unit | b: it fails\n"
+               "not ok 3 Chrome 120.0 - [3 ms] - Unit | c: plain\n# pass 5\n# fail 3\n")
+        with mock.patch.object(tests, "_run_logged", return_value=(1, out, Path("x.log"))), \
+                mock.patch.object(tests, "_p4m", return_value=["p4m"]):
+            r = tests.ember(".")
+        self.assertEqual(r.failures, ["Unit | a: it works", "Unit | b: it fails", "Unit | c: plain"])
+        self.assertEqual(r.summary, "ember: pass 5, fail 3")
+
     def test_ember_oom_marker_gives_an_oom_result(self):
-        out = "ok 1 a\n\np4m: killed [oom]: out of memory (container limit 4.5g)\n"
+        out = "ok 1 a\n\np4m: killed [oom]: out of memory (container limit 6g)\n"
         with mock.patch.object(tests, "_run_logged", return_value=(137, out, Path("x.log"))),                 mock.patch.object(tests, "_p4m", return_value=["p4m"]):
             r = tests.ember(".")
         self.assertTrue(r.interrupted)
