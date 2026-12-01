@@ -210,6 +210,27 @@ class Aga:
         return {"issue": self.number, "stat": self.p.git(folder, "diff", "--stat", "HEAD"),
                 "diff": "\n".join(lines[:DIFF_LINES]), "truncated": len(lines) > DIFF_LINES}
 
+    def _pr_diff(self, args):
+        """The PR's committed changes against its base (git diff <base>...HEAD in the workspace), bounded. `target` is
+        a file or file:line: only that file's patch is returned, and for a line, whether the PR added it."""
+        folder = self.folder()
+        base = f"origin/{workspaces.base_branch(self.repo())}"
+        path, line = _split_target(args.get("target"))
+        spec = [f"{base}...HEAD"] + (["--", path] if path else [])
+        patch = self.p.git(folder, "diff", "-U3", *spec, check=False)
+        if patch is None:
+            raise Refused(f"git diff {base}...HEAD failed in the workspace (is {base} fetched?)")
+        lines = patch.splitlines()
+        out = {"issue": self.number, "base": base, "stat": self.p.git(folder, "diff", "--stat", *spec, check=False),
+               "diff": "\n".join(lines[:DIFF_LINES]), "truncated": len(lines) > DIFF_LINES}
+        if path:
+            out["file"] = path
+            out["in_diff"] = bool(lines)
+        if line is not None:
+            out["line"] = line
+            out["line_added_by_pr"] = line in _added_lines(patch)
+        return out
+
     def _mergecheck(self, args):
         pr = self.open_pr()
         return {"issue": self.number, "pr": pr["number"], "gate": self.p.merger.check(self.repo(), pr["number"])}
@@ -871,12 +892,29 @@ class Aga:
         """(job, base, sha) when base-ci shows the signature's job failing on the base branch too; Refused
         otherwise."""
         base = self._read_base_ci()
+        if base.get("run") is None:     # no CI run on the base (Prometheus): this incident's lint-base/test-base proves it
+            return self._base_run_failure(signature)
         job = bugs.job_of(signature, base.get("also_failing_on_base") or [])
         if not job:
             raise Refused(f"base-ci does not show the job of '{signature}' failing on {base['base']} too (failing "
                           f"there and on the PR: {', '.join(base.get('also_failing_on_base') or []) or 'none'}): "
                           f"that is the PR's own failure, not a bug on the base branch")
         return job, base["base"], base.get("sha")
+
+    def _base_run_failure(self, signature):
+        """(job, base, sha) from this incident's latest failing lint-base or test-base that reports the signature;
+        Refused when there is none (a bug is filed only for what the base branch shows)."""
+        ran = {a["verb"] for a in journal.actions(incident_id=self.incident["id"])}
+        errors = []
+        for verb, check in (("lint-base", self._base_lint_failure), ("test-base", self._base_test_failure)):
+            if verb in ran:
+                try:
+                    return check(signature)
+                except Refused as e:
+                    errors.append(str(e))
+        raise Refused("base-ci has no completed run on the base branch: run lint-base (lint step) or test-base (test "
+                      "step) first; a bug is filed only for a failure the base branch shows"
+                      + (" (" + "; ".join(errors) + ")" if errors else ""))
 
     def _merge(self, args):
         o = self.s.orchestration
@@ -896,6 +934,36 @@ class Aga:
         return Act({"issue": self.number, "pr": pr["number"], "merged": result.get("merged")},
                    {"head": result.get("sha")}, {"merged": result.get("merged")}, None,
                    "cannot be undone here: reverting a merge on the base branch is a person's call")
+
+
+def _split_target(target):
+    """(path, line) of a pr-diff target 'file' or 'file:line'; (None, None) when empty."""
+    target = str(target or "").strip()
+    if not target:
+        return None, None
+    path, _, line = target.rpartition(":")
+    if path and line.isdigit():
+        return path, int(line)
+    return target, None
+
+
+def _added_lines(patch):
+    """The new-file line numbers a unified diff adds."""
+    added, new, in_hunk = set(), 0, False
+    for row in patch.splitlines():
+        head = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", row)
+        if row.startswith("diff --git "):
+            in_hunk = False
+        elif head:
+            new, in_hunk = int(head.group(1)), True
+        elif not in_hunk:
+            continue
+        elif row.startswith("+"):
+            added.add(new)
+            new += 1
+        elif row.startswith(" "):
+            new += 1
+    return added
 
 
 def _tests(value):

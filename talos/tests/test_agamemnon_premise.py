@@ -21,7 +21,7 @@ class PremiseTests(unittest.TestCase):
         self.assertEqual(p.tiers_for("docker_down"), ("read", "engine", "wait", "retry", "notify"))
         self.assertFalse(p.allows("docker_down", "restore"))
         self.assertEqual(p.tiers_for("docker_pressure"), ("read", "free", "wait", "retry", "notify"))
-        self.assertEqual(p.tiers_for("ci_failed"), ("read", "retry", "wait", "handoff", "file", "update", "notify"))
+        self.assertEqual(p.tiers_for("ci_failed"), ("read", "retry", "wait", "handoff", "file", "update", "basetest", "notify"))
         for step in ("ci-log", "base-ci", "rerun-ci", "file-bug", "hold-until-done", "send"):
             self.assertIn(step, p.incidents["ci_failed"]["does"])
 

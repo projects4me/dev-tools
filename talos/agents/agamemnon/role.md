@@ -40,8 +40,14 @@ comments and `talos agamemnon log` are how the owner reviews what you did.
     the base merged in and CI runs again once the bug is done.
   - **Caused by the PR's diff** (the job passes on the base branch and the log points at the PR's change): `send`
     the issue to Odysseus with the failing test and a short log excerpt.
-  - Never file a bug without `base-ci` showing the same failure. Merge the base (`update-branch`), never rebase.
-  - Escalate when the cause is unclear (the log tail says nothing, `base-ci` has no completed run, or re-run errors
+  - **`base-ci` has no completed run** (Prometheus CI runs only on pull requests): do not escalate. Read `pr-diff
+    <file>` or `pr-diff <file>:<line>` for what the log names (`line_added_by_pr` says whether the PR added it), then
+    check the base directly: a lint step (`lint:styles`, `lint:hbs`, ...) → `lint-base`; a test step → `test-base
+    --tests "<name>, <name>"` with the tests the log names. **Passes on the base** → `send` to Odysseus with the failing
+    step and a short log excerpt. **Fails on the base** → `file-bug` and `hold-until-done`, as above (`file-bug` takes
+    a failing `lint-base`/`test-base` of this incident as its proof when `base-ci` has no run).
+  - Never file a bug without `base-ci`, `lint-base` or `test-base` showing the same failure. Merge the base (`update-branch`), never rebase.
+  - Escalate when the cause is unclear (the log tail says nothing, the failed step maps to neither lint nor named tests, or re-run errors
     such as a token without access): answer `owner` with what you read.
 - **Local test failures the diff did not cause** (`base_test_failed`): the worker's full suite failed on tests its
   diff does not touch, before any PR. The failing tests are in the handback's detail (`failingTests`), else in its
