@@ -14,7 +14,8 @@ Several workspaces can exist on one machine, so `p4m test` checks what the share
   database (DB_NAME), and is emptied and re-filled when another checkout is synced into it.
 - prometheus has no source mount (a Windows bind mount makes the Ember build crawl). Its test container
   gets the source copied in (only changed files on later runs), keeps an incremental
-  `ember build --environment=test --watch` running, and runs `ember test --path` on the result. It runs on an
+  `ember build --environment=test --watch` running, and runs `ember test --path` on the result. The copy is the
+  checkout merged with origin/dev when `sync` gets a devmerge.DevMerge (p4m test lint|ember). It runs on an
   image built from the checkout's own Dockerfile, with node_modules in a volume installed from its package.json,
   both keyed by content hash (see "prometheus image and dependencies"); the dev stack's are never touched.
 
@@ -38,6 +39,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import devmerge
 import filelock
 
 IS_WINDOWS = os.name == "nt"
@@ -327,11 +329,34 @@ class CopiedSourceContainer:
         self.name = f"{prefix}-{_key(self.checkout)}"
         self.manifest_file = Path(state_dir) / f"{self.name}.manifest.json"
 
-    def sync(self):
-        """Copy new/changed files in and delete removed ones. Returns the paths changed."""
+    def _synced(self, rel):
+        """Whether a file at `rel` belongs in the container: not excluded, or one of the tracked_only files."""
+        if not rel.startswith(self.exclude):
+            return True
+        return any(rel.startswith(prefix) and rel.endswith(suffixes)
+                   for prefix, suffixes in (self.tracked_only or {}).items())
+
+    def sync(self, merge=None):
+        """Copy new/changed files in and delete removed ones. Returns the paths changed.
+
+        With a devmerge.DevMerge, its files are copied from git (a None one is left out) instead of the checkout:
+        the container then holds the working tree merged with dev. Their manifest stamp is the blob, so a dev
+        that hasn't moved copies nothing again, and the checkout's copy is pushed once they no longer differ.
+        """
         old = json.loads(self.manifest_file.read_text(encoding="utf-8")) if self.manifest_file.exists() else {}
-        new, changed = {}, []
+        overlay = {rel: b for rel, b in (merge.files if merge else {}).items() if self._synced(rel)}
+        new, changed, blobs = {}, [], {}
+        for rel, blob in overlay.items():
+            if blob is None:
+                continue
+            stamp = ["git", blob.sha, blob.mode]
+            new[rel] = stamp
+            if old.get(rel) != stamp:
+                changed.append(rel)
+                blobs[rel] = blob
         for rel in _tracked_files(self.checkout, self.exclude, self.tracked_only):
+            if rel in overlay:
+                continue
             p = self.checkout / rel
             try:
                 st = p.stat()
@@ -345,9 +370,13 @@ class CopiedSourceContainer:
         user = ["-u", self.owner] if self.owner else []
         if changed:
             buf = io.BytesIO()
+            data = devmerge.read_blobs(self.checkout, [b.sha for b in blobs.values()])
             with tarfile.open(fileobj=buf, mode="w") as tar:
                 for rel in changed:
-                    self._add(tar, rel)
+                    if rel in blobs:
+                        self._add_blob(tar, rel, blobs[rel], data[blobs[rel].sha])
+                    else:
+                        self._add(tar, rel)
             keep_owner = ["--no-same-owner"] if self.owner else []
             _docker("exec", "-i", *user, self.name, "tar", "-x", *keep_owner, "-C", self.root,
                     input=buf.getvalue(), text=False)
@@ -375,6 +404,14 @@ class CopiedSourceContainer:
             return
         info = tar.gettarinfo(str(path), arcname=rel)
         info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+
+    def _add_blob(self, tar, rel, blob, data):
+        normalised = self.content(rel, data)
+        data = data if normalised is None else normalised
+        info = tarfile.TarInfo(rel)
+        info.size, info.mtime = len(data), int(time.time())
+        info.mode = 0o755 if blob.mode == "100755" else 0o644
         tar.addfile(info, io.BytesIO(data))
 
     def fetch(self, pattern):

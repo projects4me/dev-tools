@@ -190,11 +190,26 @@ KILLED_CAUSES = {"oom": "out of memory (limit: PROMETHEUS_TEST_MEMORY in p4m.env
                  "killed": "SIGKILL, not from the out-of-memory killer"}
 
 
+# printed by p4m test lint|ember before the run (installer/devmerge.py): the dev commit the source was merged with
+MERGE_LINE = re.compile(r"^p4m: (merged with \S+ \S+(?: \[stale: fetch failed\])?|not merged with dev: .*)", re.M)
+CONFLICT_LINE = re.compile(r"^p4m: (conflicts with dev: .*)$", re.M)
+
+
+def _dev_merge(out):
+    """(' (merged with origin/dev <sha>)' to add to a summary, or '', the conflict message or None)."""
+    conflict = CONFLICT_LINE.search(out)
+    merged = MERGE_LINE.search(out)
+    return (f" ({merged.group(1)})" if merged else ""), (conflict.group(1) if conflict else None)
+
+
 def ember(src, qunit_filter=None):
     cmd = _p4m("test", "ember", "--src", str(src))
     if qunit_filter:
         cmd += ["--filter", qunit_filter]
     code, out, log = _run_logged(f"prometheus-ember{_tag(src)}", cmd)
+    merged, conflict = _dev_merge(out)
+    if conflict:
+        return SuiteResult("ember", f"ember: {conflict}; not a test result", [], log, code or 1)
     passed = _int(re.search(r"^# pass\s+(\d+)", out, flags=re.M))
     failed = _int(re.search(r"^# fail\s+(\d+)", out, flags=re.M))
     # "not ok 340 Chrome 97.0 - [41 ms] - Integration | Component | role/card: it renders"
@@ -210,7 +225,7 @@ def ember(src, qunit_filter=None):
     if passed is None and failed is None:
         tail = "\n".join(out.strip().splitlines()[-6:])
         return SuiteResult("ember", f"no summary (see log)\n{tail}", failures, log, code)
-    return SuiteResult("ember", f"ember: pass {passed}, fail {failed}", failures, log, code, failed,
+    return SuiteResult("ember", f"ember: pass {passed}, fail {failed}{merged}", failures, log, code, failed,
                        (passed or 0) + (failed or 0))
 
 
@@ -265,13 +280,16 @@ def _lint_failures(out):
 def lint(src):
     """the lint steps of Prometheus CI (read from its ci.yml) on the synced source (`p4m test lint`): any error fails, nothing is baselined."""
     code, out, log = _run_logged(f"prometheus-lint{_tag(src)}", _p4m("test", "lint", "--src", str(src)))
+    merged, conflict = _dev_merge(out)
+    if conflict:
+        return SuiteResult("lint", f"lint: {conflict}; not a lint result", [], log, code or 1)
     failures, todos, stale_js, stale_styles = _lint_failures(out)
     if not failures:
         if code:
             return SuiteResult("lint", f"no summary (see log)\n" + "\n".join(out.strip().splitlines()[-6:]), [], log,
                                code)
-        return SuiteResult("lint", "lint: OK", [], log, 0, 0)
-    lines = [f"lint: {len(failures)} error{'s' if len(failures) != 1 else ''}"]
+        return SuiteResult("lint", f"lint: OK{merged}", [], log, 0, 0)
+    lines = [f"lint: {len(failures)} error{'s' if len(failures) != 1 else ''}{merged}"]
     lines += [f"  {f}" for f in failures[:LINT_SHOWN]]
     if len(failures) > LINT_SHOWN:
         lines.append(f"  … {len(failures) - LINT_SHOWN} more (see log)")

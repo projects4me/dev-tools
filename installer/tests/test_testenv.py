@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import devmerge  # noqa: E402
 import filelock  # noqa: E402
 import testenv  # noqa: E402
 
@@ -305,6 +306,70 @@ class FixLintTest(unittest.TestCase):
                 self._run(code, prune=False, box=box)
                 self.assertEqual(json.loads(box.manifest_file.read_text(encoding="utf-8")),
                                  {"eslint-suppressions.json": [3, 4], "app/a.hbs": [5, 6]})
+
+
+class SyncWithDevMergeTest(unittest.TestCase):
+    """sync(merge): the files the merge with dev changed come from git, keyed by blob in the manifest."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        d = Path(self._tmp.name)
+        self.box = testenv.PrometheusTestContainer(d, d / "state")
+        for rel, text in {"app/a.js": "branch a\r\n", "app/b.js": "b\n", "app/gone.js": "gone\n"}.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_bytes(text.encode())
+        self.files = ["app/a.js", "app/b.js", "app/gone.js"]
+        self.merge = devmerge.DevMerge("origin/dev", "c" * 40, {
+            "app/a.js": devmerge.Blob("1" * 40, "100644"),       # merged with dev's change
+            "app/dev.js": devmerge.Blob("2" * 40, "100755"),     # added on dev
+            "app/gone.js": None,                                 # deleted on dev
+            ".git/x": devmerge.Blob("3" * 40, "100644")})        # excluded paths stay excluded
+        self.blobs = {"1" * 40: b"merged a\r\n", "2" * 40: b"dev\n"}
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def sync(self, merge):
+        tars, removed = [], []
+
+        def docker(*args, **kw):
+            if "tar" in args:
+                with tarfile.open(fileobj=io.BytesIO(kw["input"]), mode="r:") as tar:
+                    tars.append({m.name: (tar.extractfile(m).read(), m.mode) for m in tar.getmembers()})
+            elif "rm" in args:
+                removed.extend(a.removeprefix("/prometheus/") for a in args if a.startswith("/prometheus/"))
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+        with mock.patch.object(testenv, "_tracked_files", return_value=self.files), \
+                mock.patch.object(testenv, "_docker", side_effect=docker), \
+                mock.patch.object(devmerge, "read_blobs", side_effect=lambda _c, shas: {s: self.blobs[s] for s in shas}):
+            changed = self.box.sync(merge)
+        return sorted(changed), (tars[0] if tars else {}), removed
+
+    def test_merged_files_come_from_git_and_deleted_ones_are_removed(self):
+        changed, copied, removed = self.sync(self.merge)
+        self.assertEqual(changed, ["app/a.js", "app/b.js", "app/dev.js"])
+        self.assertEqual(copied["app/a.js"], (b"merged a\n", 0o644))      # LF like the checkout's files
+        self.assertEqual(copied["app/dev.js"], (b"dev\n", 0o755))
+        self.assertNotIn("app/gone.js", copied)
+        self.assertEqual(removed, [])                                   # never synced before: nothing to remove
+
+    def test_an_unchanged_dev_copies_nothing_again(self):
+        self.sync(self.merge)
+        self.assertEqual(self.sync(self.merge), ([], {}, []))
+
+    def test_a_merge_after_a_plain_sync_replaces_and_removes(self):
+        self.sync(None)
+        changed, copied, removed = self.sync(self.merge)
+        self.assertEqual(changed, ["app/a.js", "app/dev.js", "app/gone.js"])
+        self.assertEqual(removed, ["app/gone.js"])
+
+    def test_once_dev_is_merged_into_the_branch_the_checkouts_copy_is_pushed(self):
+        self.sync(self.merge)
+        changed, copied, removed = self.sync(devmerge.DevMerge("origin/dev", "c" * 40))
+        self.assertEqual(changed, ["app/a.js", "app/dev.js", "app/gone.js"])
+        self.assertEqual(copied["app/a.js"][0], b"branch a\n")
+        self.assertEqual(removed, ["app/dev.js"])
 
 
 class ForgetTest(unittest.TestCase):
