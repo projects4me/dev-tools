@@ -114,8 +114,11 @@ BUILD_FAILED = re.compile(r"Build Error|Build failed", re.I)
 WATCHED = ("app/", "tests/", "mirage/", "translations/", "config/", "public/", "vendor/", "lib/", "addon/")
 # Read once when the build starts: a change needs a fresh builder.
 RESTART_ON = ("ember-cli-build.js", "package.json", "testem.js", "config/environment.js")
-# Not copied into the prometheus test container: generated, large or irrelevant to the tests.
+# Not copied into the prometheus test container (SYNC_TRACKED_ONLY brings some back): generated, large or irrelevant to the tests.
 SYNC_EXCLUDE = ("node_modules/", "dist/", "tmp/", "docs/", "coverage/", ".git/", ".idea/")
+# Excluded folders that still contribute their tracked files with these suffixes: test:lint-rules reads
+# docs/ui/design-system.md. Untracked docs (local prototypes, generated output) stay out.
+SYNC_TRACKED_ONLY = {"docs/": (".md",)}
 
 
 class TestEnvError(Exception):
@@ -281,11 +284,21 @@ class BindTestContainer:
 
 # --- copied-source containers (gaia, prometheus) -------------------------------------------------
 
-def _tracked_files(checkout, exclude=SYNC_EXCLUDE):
-    """Tracked plus untracked-but-not-ignored files of a checkout, minus the `exclude` prefixes."""
-    out = subprocess.run(["git", "-C", str(checkout), "ls-files", "-co", "--exclude-standard", "-z"],
+def _ls_files(checkout, *flags):
+    out = subprocess.run(["git", "-C", str(checkout), "ls-files", *flags, "-z"],
                          capture_output=True, check=True).stdout.decode("utf-8", "replace")
-    return [f for f in out.split("\0") if f and not f.startswith(exclude)]
+    return [f for f in out.split("\0") if f]
+
+
+def _tracked_files(checkout, exclude=SYNC_EXCLUDE, tracked_only=None):
+    """Tracked plus untracked-but-not-ignored files of a checkout, minus the `exclude` prefixes, plus the
+    tracked files with the given suffixes under the `tracked_only` {prefix: suffixes} folders."""
+    files = [f for f in _ls_files(checkout, "-co", "--exclude-standard") if not f.startswith(exclude)]
+    if tracked_only:
+        tracked = _ls_files(checkout, "-c")
+        for prefix, suffixes in tracked_only.items():
+            files += [f for f in tracked if f.startswith(prefix) and f.endswith(suffixes)]
+    return files
 
 
 def _safe_member(name):
@@ -299,6 +312,7 @@ class CopiedSourceContainer:
 
     root = "/"
     exclude = SYNC_EXCLUDE
+    tracked_only = None     # {prefix: suffixes}: tracked files in otherwise excluded folders that are copied
     owner = None            # user the copied files belong to (None: the container's default user)
     lf_suffixes = ()        # text files copied with LF line endings, whatever the checkout has
 
@@ -317,7 +331,7 @@ class CopiedSourceContainer:
         """Copy new/changed files in and delete removed ones. Returns the paths changed."""
         old = json.loads(self.manifest_file.read_text(encoding="utf-8")) if self.manifest_file.exists() else {}
         new, changed = {}, []
-        for rel in _tracked_files(self.checkout, self.exclude):
+        for rel in _tracked_files(self.checkout, self.exclude, self.tracked_only):
             p = self.checkout / rel
             try:
                 st = p.stat()
@@ -707,6 +721,7 @@ class PrometheusTestContainer(CopiedSourceContainer):
     """Source copied in, incremental test build kept warm, `ember test --path` per run."""
 
     root = "/prometheus"
+    tracked_only = SYNC_TRACKED_ONLY
     # template-lint todos hash the source, line endings included: a CRLF checkout (Windows) must lint as LF
     lf_suffixes = (".hbs", ".js", ".json")
 
