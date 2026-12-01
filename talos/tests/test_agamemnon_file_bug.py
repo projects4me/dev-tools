@@ -104,7 +104,7 @@ class FileBugTest(base.AgaTest):
 
     def test_refused_without_a_base_run(self):
         self.merger.base = None
-        with self.assertRaisesRegex(Refused, "base-ci does not show"):
+        with self.assertRaisesRegex(Refused, "base-ci has no completed run"):
             self.file()
 
     def test_refused_when_the_signature_names_another_job(self):

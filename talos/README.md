@@ -631,7 +631,7 @@ and is `enabled: false` until the engineer turns it on.
   `packet.build(...)` assembles the JSON packet the agent is given (issue, PR, handback, run summary and log tail,
   mergecheck, git and Docker state, the other in-flight issues' files, its earlier comments, and on a CI handback
   `ci`: the PR head, the failed jobs' names and URLs, the re-runs spent of the attempts and any re-run error).
-  `ci_failed` reads `ci-log` and `base-ci`, then re-runs a temporary failure, files (or links) a bug and holds the
+  `ci_failed` reads `ci-log` and `base-ci` (with no base run it reads `pr-diff` and checks the base with `lint-base`/`test-base`), then re-runs a temporary failure, files (or links) a bug and holds the
   issue when the base branch fails too, or sends a failure the PR caused to the worker (role.md, CI failures).
   `base_test_failed` (the worker's full suite fails locally, before any PR, on tests its diff does not touch):
   `update-workspace` and `retry` once; still failing, `test-base` with the failing tests; failing on the base too,
@@ -661,7 +661,7 @@ and is `enabled: false` until the engineer turns it on.
   never from the command line. Every verb checks, and refuses (exit 3, `{"refused": …}`, nothing done) otherwise:
   the premise grants its tier for the incident type, the issue is in an `aga-` milestone, an acting verb has a
   `--why` and the incident has taken fewer than `agaMaxActionsPerIncident` (5) actions; then its own preconditions.
-  - Level 0, read (tier `read`, not journaled): `status`, `logs`, `diff`, `mergecheck`, `ci-log` (the failed jobs on the PR head: name, URL, last 150 log
+  - Level 0, read (tier `read`, not journaled): `status`, `logs`, `diff`, `pr-diff [file[:line]]` (the PR's committed diff against its base, bounded; says whether the PR added that line), `mergecheck`, `ci-log` (the failed jobs on the PR head: name, URL, last 150 log
     lines each), `base-ci` (the same workflow's latest completed run on the base branch: whether it passed and
     which of the PR's failed jobs also fail there), `workspace`, `overlap`.
   - Level 1, reversible and private: `backup` (tier `restore`: commits the workspace's tracked and untracked files

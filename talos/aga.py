@@ -25,6 +25,8 @@ def build_parser():
             sp.add_argument("--why", required=True, help="the reasoning for this action (kept in the journal)")
         if verb.name == "logs":
             sp.add_argument("--lines", type=int, default=tool.LOG_LINES)
+        elif verb.name == "pr-diff":
+            sp.add_argument("target", nargs="?", help="a file, or file:line, to limit the diff to")
         elif verb.name == "restore":
             sp.add_argument("paths", nargs="+", help="known generated files (premise generatedFiles)")
         elif verb.name == "wait-for":
