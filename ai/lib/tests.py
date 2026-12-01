@@ -215,23 +215,37 @@ def ember(src, qunit_filter=None):
 
 
 # "== lint:js (exit 1)": header printed by p4m test lint before each script's output
-LINT_HEADER = re.compile(r"^== (lint:\w+) \(exit (\d+)\)$")
+LINT_HEADER = re.compile(r"^== ([\w:-]+) \(exit (\d+)\)$")
 # "  12:3  error  message  rule" (ESLint stylish and ember-template-lint's default formatter)
 LINT_ERROR = re.compile(r"^\s+(\d+|-):(\d+|-)\s+error\s+(.*?)(?:\s{2,}(\S+))?\s*$")
 LINT_ROOT = "/prometheus/"
 LINT_PRUNE = "p4m test lint --prune"
+LINT_STYLES_FIX = "p4m test lint --styles"
+# node:test (test:lint-rules, test:lint-styles): "not ok 3 - name"; lint:styles: "  file: problem" lines
+NODE_NOT_OK = re.compile(r"^\s*not ok \d+ - (.*?)\s*$")
+STYLE_SCRIPT = "lint:styles"
+STYLE_NOISE = ("npm", ">", "lint:styles:")     # not problem lines: npm banners and the summary
 LINT_SHOWN = 5
 LINT_TODO_RULE = re.compile(r"passes `([^`]+)` rule")
 
 
 def _lint_failures(out):
-    """([file:line:col message (rule)], {file: rules} of stale template todos, stale js suppressions?)."""
-    failures, stale_todos, stale_js = [], {}, False
-    script, path = None, None
+    """([file:line:col message (rule)], {file: rules} of stale template todos, stale js suppressions?, stale style records?)."""
+    failures, stale_todos, stale_js, stale_styles = [], {}, False, False
+    script, path, failed = None, None, False
     for raw in out.splitlines():
         header = LINT_HEADER.match(raw)
         if header:
-            script, path = header.group(1), None
+            script, path, failed = header.group(1), None, header.group(2) != "0"
+            continue
+        if script == STYLE_SCRIPT and failed and raw.strip() and not raw.startswith(STYLE_NOISE):
+            failures.append(f"{STYLE_SCRIPT}: {raw.strip()}")
+            if "--update" in raw:
+                stale_styles = True
+            continue
+        node = NODE_NOT_OK.match(raw) if script and script.startswith("test:") else None
+        if node:
+            failures.append(f"{script}: {node.group(1)}")
             continue
         err = LINT_ERROR.match(raw)
         if err and path:
@@ -245,13 +259,13 @@ def _lint_failures(out):
             failures.append("eslint-suppressions.json has suppressions that no longer occur")
         elif script and raw and not raw.startswith((" ", "✖", "npm", ">")) and ("." in raw or "/" in raw):
             path = raw.strip().removeprefix(LINT_ROOT)       # a file heading
-    return failures, stale_todos, stale_js
+    return failures, stale_todos, stale_js, stale_styles
 
 
 def lint(src):
-    """lint:js and lint:hbs on the synced source (`p4m test lint`): any error fails, nothing is baselined."""
+    """the lint steps of Prometheus CI (read from its ci.yml) on the synced source (`p4m test lint`): any error fails, nothing is baselined."""
     code, out, log = _run_logged(f"prometheus-lint{_tag(src)}", _p4m("test", "lint", "--src", str(src)))
-    failures, todos, stale_js = _lint_failures(out)
+    failures, todos, stale_js, stale_styles = _lint_failures(out)
     if not failures:
         if code:
             return SuiteResult("lint", f"no summary (see log)\n" + "\n".join(out.strip().splitlines()[-6:]), [], log,
@@ -263,6 +277,8 @@ def lint(src):
         lines.append(f"  … {len(failures) - LINT_SHOWN} more (see log)")
     if stale_js:
         lines.append(f"fix stale suppressions: {LINT_PRUNE}")
+    if stale_styles:
+        lines.append(f"fix stale style records: {LINT_STYLES_FIX}")
     for f, found in sorted(todos.items()):
         rules = sorted(found)
         lines.append(f"your edit made the recorded todo for {', '.join(rules)} stale: fix the violation (preferred), "
