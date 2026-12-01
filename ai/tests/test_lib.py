@@ -232,6 +232,38 @@ class JudgeTest(unittest.TestCase):
         r = self._lint("== lint:js (exit 1)\nnpm ERR! missing script\n")
         self.assertFalse(tests.judge(r, set())[0])
 
+    def test_lint_and_ember_show_the_dev_commit_they_were_merged_with(self):
+        merged = "p4m: merged with origin/dev 0123456789 (2 file(s) differ from the checkout)\n"
+        r = self._lint(merged + "== lint:js (exit 0)\n", 0)
+        self.assertEqual(r.summary, "lint: OK (merged with origin/dev 0123456789)")
+        r = self._lint(merged + "== lint:js (exit 1)\n/prometheus/app/a.js\n  1:1  error  bad  no-undef\n")
+        self.assertTrue(r.summary.startswith("lint: 1 error (merged with origin/dev 0123456789)\n"))
+        out = merged + "# pass 3\n# fail 0\n"
+        with mock.patch.object(tests, "_run_logged", return_value=(0, out, Path("x.log"))), \
+                mock.patch.object(tests, "_p4m", return_value=["p4m"]):
+            self.assertEqual(tests.ember(".").summary, "ember: pass 3, fail 0 (merged with origin/dev 0123456789)")
+
+    def test_a_merge_with_a_stale_dev_says_so(self):
+        r = self._lint("p4m: merged with origin/dev 0123456789 [stale: fetch failed] (already in the branch)\n"
+                       "== lint:js (exit 0)\n", 0)
+        self.assertEqual(r.summary, "lint: OK (merged with origin/dev 0123456789 [stale: fetch failed])")
+
+    def test_an_unmerged_run_says_why(self):
+        r = self._lint("p4m: not merged with dev: no origin/dev in x\n== lint:js (exit 0)\n", 0)
+        self.assertEqual(r.summary, "lint: OK (not merged with dev: no origin/dev in x)")
+
+    def test_a_conflict_with_dev_is_a_failure_not_a_result(self):
+        out = "p4m: conflicts with dev: merge origin/dev into the branch first (app/a.js)\n"
+        r = self._lint(out)
+        self.assertEqual(r.summary, "lint: conflicts with dev: merge origin/dev into the branch first (app/a.js); "
+                                    "not a lint result")
+        self.assertFalse(tests.judge(r, set())[0])
+        with mock.patch.object(tests, "_run_logged", return_value=(1, out, Path("x.log"))), \
+                mock.patch.object(tests, "_p4m", return_value=["p4m"]):
+            r = tests.ember(".")
+        self.assertTrue(r.summary.startswith("ember: conflicts with dev"))
+        self.assertFalse(tests.judge(r, set())[0])
+
     def test_lint_runs_before_ember(self):
         self.assertEqual(tests.SUITES["prometheus"], ["lint", "ember"])
 

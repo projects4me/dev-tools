@@ -52,6 +52,7 @@ import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
+import devmerge
 import filelock
 import inuse
 import runtime
@@ -1777,6 +1778,19 @@ def _run_phpunit(args, slot: int | None, box: testenv.GaiaTestContainer) -> int:
                check=False).returncode
 
 
+def _merge_with_dev(src):
+    """The checkout merged with the current origin/dev, as GitHub tests a PR's merge ref (installer/devmerge.py).
+    Exits on a conflict: the run would test nothing the PR can merge."""
+    try:
+        merge, lines = devmerge.prepare(src)
+    except devmerge.DevMergeConflict as e:
+        print(devmerge.conflict_line(e), flush=True)
+        sys.exit(1)
+    for line in lines:
+        print(line, flush=True)
+    return merge
+
+
 def cmd_test(args) -> None:
     ensure_docker(start=False)
     t = args.test_cmd
@@ -1815,17 +1829,20 @@ def cmd_test(args) -> None:
                 src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY))
         except ValueError as e:
             raise P4MError(f"PROMETHEUS_TEST_MEMORY: {e}")
+        fixing = t == "lint" and (args.clean_todo or args.prune or args.styles)
+        # a fix writes back, so it runs on the branch alone; a conflict exits before the container is built
+        merge = None if fixing else _merge_with_dev(src)
         with inuse.using(TEST_STATE_DIR, box.name):
             try:
                 if box.ensure(fresh=args.fresh):
                     info(f"started {box.name} for {src} (the first build takes a few minutes)")
                 before = box.build_count()      # before the copy: a fast rebuild would otherwise be missed
-                changed = box.sync()
+                changed = box.sync(merge)
                 built, message = box.build(changed, before)
-            except testenv.TestEnvError as e:
+            except (testenv.TestEnvError, devmerge.DevMergeError) as e:
                 raise P4MError(str(e))
             if t == "lint":
-                if args.clean_todo or args.prune or args.styles:
+                if fixing:
                     sys.exit(box.fix_lint(args.clean_todo, args.prune, args.styles))
                 rc = box.run_lint()          # lints the synced source: no need to wait for the test build
                 sys.exit(rc)

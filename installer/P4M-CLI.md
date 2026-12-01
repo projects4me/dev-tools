@@ -90,7 +90,7 @@ Firefox uses its own certificate store: set `security.enterprise_roots.enabled =
 | `p4m db reset [--with-test]` | Wipe the DB volume, re-import the dump, migrate |
 | `p4m test api --mode backend,acl` | gaia api-tester against gaia-test (`--filter`, `--mode live`) |
 | `p4m test phpunit [path] [--exclude-group G]` / `test hermes` | Unit tests; phpunit runs the whole `tests/phpunit.xml` suite unless a path is given; `--exclude-group` (repeatable) passes through to PHPUnit, e.g. `quarantine` as CI does |
-| `p4m test lint [--fresh]` | Prometheus `npm run lint:js` and `lint:hbs` on the synced source in the same test container (CRLF `.hbs`/`.js`/`.json` are copied as LF, so template-lint todos match). `ai test prometheus` runs it before ember |
+| `p4m test lint [--fresh]` | Prometheus `npm run lint:js` and `lint:hbs` on the synced source in the same test container (CRLF `.hbs`/`.js`/`.json` are copied as LF, so template-lint todos match). `ai test prometheus` runs it before ember. Like `test ember`, it runs on the branch merged with the current `origin/dev` (see below) |
 | `p4m test ember [--filter X] [--fresh]` | Prometheus tests in a test container: source copied in, incremental `ember build -e test --watch`, `ember test --path` (reruns in seconds). Runs on the checkout's own image and node_modules (see below) |
 | `p4m test slots setup\|status\|reset [K…]` | Gaia test slots: `setup` (re)builds the template database if stale (`--force`: always) and clones it into the slots' databases, `reset` only re-clones it; `status` shows the template, each slot's database, container, checkout and lock (`--src`, `--force`) |
 | `p4m test api\|phpunit --slot K` | Run in test slot K: container `p4m-test-gaia-slotK` on database `pr4m_test_K`; `api --prepare` resets the slot from the template instead of re-seeding |
@@ -162,6 +162,8 @@ take 15+ minutes. Now the source lives inside the container, and `p4m up` starts
 `docker compose watch` in the background, which copies every saved file in within about a second
 (log: `dev-tools/logs/watch-prometheus.log`). `p4m status` shows `[file sync: on]`. If edits don't show up, run
 `p4m watch start`. After changing `package.json`, run `p4m up prometheus`, which reinstalls dependencies.
+
+**Prometheus lint and tests run on the branch merged with dev,** as GitHub runs CI on a PR's merge ref. Before the sync, `p4m test lint|ember` fetch `origin/dev` and merge the working tree (tracked and untracked-but-not-ignored files, uncommitted edits included) with it in git's object store (`devmerge.py`: a temporary index, `git merge-tree --write-tree`, git 2.38+); the checkout is never changed. Files the merge changes are copied in from git and recorded by blob hash, so a dev that hasn't moved copies nothing again, and a dev already in the branch skips the merge. The run prints `p4m: merged with origin/dev <sha>`; a conflict stops it with `p4m: conflicts with dev: merge origin/dev into the branch first (<files>)`; without an `origin/dev` it runs unmerged and says so. The lint fixes (`--prune`, `--clean-todo`, `--styles`) run on the branch alone, since they copy files back.
 
 **Prometheus tests bring their own image and dependencies.** `p4m test ember` (and `ai test prometheus`) never use
 the dev stack's image or its `prometheus_prometheus_node_modules` volume. The test container runs on
