@@ -68,11 +68,15 @@ STOP_BUILDER_SCRIPT = (f"{{ {RECORDED_BUILDER} && kill \"$p\"; }}; pkill -f '[e]
 # Babel worker threads of the watch build (broccoli reads JOBS, default os.cpus().length = 24 in Docker). Each
 # worker keeps its own V8 heap: 24 of them hold ~4 GiB idle, JOBS=4 about 1.3 GiB with the same build time.
 PROMETHEUS_JOBS = 4
-# Memory limit of a Prometheus test container (page cache counts). Measured 2026-11-10 (1290 tests, JOBS=4): a cold
-# full suite peaks at ~3.5 GiB during the first build (anon 3.2, page cache 0.2); a warm run peaks at ~3.1 GiB, the
-# idle watch build holding ~1.0 GiB and Chrome growing to ~1.5 GiB through the run. Page cache stays ~0.25 GiB.
+# Memory limit of a Prometheus test container (page cache counts). Measured 2026-11-10 (1290 tests, JOBS=4, one
+# browser): a cold full suite peaks at ~3.5 GiB during the first build (anon 3.2, page cache 0.2); a warm run peaks
+# at ~3.1 GiB, the idle watch build holding ~1.0 GiB and Chrome growing to ~1.5 GiB through the run. Page cache stays
+# ~0.25 GiB. The second browser of a parallel run (PROMETHEUS_TEST_PARALLEL=2) adds about 1.5 GiB, so ~4.6 GiB warm
+# (estimated from the figures above, not yet measured on a real parallel run: re-measure cold and warm and update).
 # Without a limit one runaway container takes down Docker's whole VM. Override with PROMETHEUS_TEST_MEMORY in p4m.env.
-PROMETHEUS_MEMORY = "4.5g"
+PROMETHEUS_MEMORY = "6g"
+# Browsers of an unfiltered `ember exam --load-balance` run; PROMETHEUS_TEST_PARALLEL in p4m.env (1 = plain ember test)
+PROMETHEUS_PARALLEL = 2
 OOM_MESSAGE = ("out of memory (container limit {limit}; raise PROMETHEUS_TEST_MEMORY in p4m.env "
                "if the suite has grown). Not a test failure: run it again")
 STOPPED_MESSAGE = ("the test container was stopped during the run (docker stop, e.g. Talos' idle sweep). "
@@ -762,8 +766,9 @@ class PrometheusTestContainer(CopiedSourceContainer):
     # template-lint todos hash the source, line endings included: a CRLF checkout (Windows) must lint as LF
     lf_suffixes = (".hbs", ".js", ".json")
 
-    def __init__(self, checkout, state_dir, memory=PROMETHEUS_MEMORY):
+    def __init__(self, checkout, state_dir, memory=PROMETHEUS_MEMORY, parallel=PROMETHEUS_PARALLEL):
         super().__init__(checkout, state_dir, "p4m-test-prometheus")
+        self.parallel = parallel
         self.memory = memory
         self.memory_limit = memory_bytes(memory)
 
@@ -901,11 +906,24 @@ class PrometheusTestContainer(CopiedSourceContainer):
             time.sleep(1)
         return False, f"test build did not finish within {timeout}s ({BUILD_LOG} in {self.name})"
 
+    def has_ember_exam(self):
+        """True when the checkout's package.json lists ember-exam (branches cut before aprom-5216 don't)."""
+        try:
+            pkg = json.loads((Path(self.checkout) / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return any("ember-exam" in (pkg.get(k) or {}) for k in ("dependencies", "devDependencies"))
+
     def test_command(self, filter_text=None):
-        cmd = ["docker", "exec", "-w", "/prometheus", self.name, "./node_modules/.bin/ember", "test",
-               "--path", BUILD_DIR]
-        if filter_text:
-            cmd += ["--filter", filter_text]
+        """`ember exam` in `parallel` browsers for an unfiltered run when the checkout has ember-exam, else
+        `ember test` (a filtered run touches a few modules; one browser means no exam)."""
+        cmd = ["docker", "exec", "-w", "/prometheus", self.name, "./node_modules/.bin/ember"]
+        if filter_text or self.parallel < 2 or not self.has_ember_exam():
+            cmd += ["test", "--path", BUILD_DIR]
+            if filter_text:
+                cmd += ["--filter", filter_text]
+        else:
+            cmd += ["exam", "--path", BUILD_DIR, "--load-balance", f"--parallel={self.parallel}"]
         return cmd
 
     def lint_commands(self):
@@ -974,13 +992,14 @@ class PrometheusTestContainer(CopiedSourceContainer):
         return ok
 
     def kill_tests(self):
-        """Stop any `ember test` and its Chrome in the container (a killed caller leaves them running)."""
+        """Stop any `ember test` / `ember exam` and its Chrome in the container (a killed caller leaves them running)."""
         # [e]mber / [c]hrome: the patterns must not match the sh -c command line that runs pkill
         _docker("exec", self.name, "sh", "-c",
-                "pkill -f '[e]mber test'; pkill -f '[c]hrome'; pkill -f '[t]estem'; sleep 1", check=False)
+                "pkill -f '[e]mber test'; pkill -f '[e]mber exam'; "
+                "pkill -f '[c]hrome'; pkill -f '[t]estem'; sleep 1", check=False)
 
     def run_tests(self, filter_text=None, timeout=TEST_TIMEOUT, log=None):
-        """Run `ember test`, echoing its output as it arrives. Returns the exit code.
+        """Run `ember test` (`ember exam` for an unfiltered multi-browser run), echoing its output as it arrives. Returns the exit code.
 
         A run that can never finish is stopped: nothing matched the filter, a QUnit global failure /
         TestLoader failure (testem waits forever after those), or `timeout` seconds. Whatever ends the run,
@@ -989,7 +1008,11 @@ class PrometheusTestContainer(CopiedSourceContainer):
         self.kill_tests()
         oom_before = self.oom_kills()
         output = []
-        proc = subprocess.Popen(self.test_command(filter_text), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cmd = self.test_command(filter_text)
+        print(f"p4m: running {'ember exam' if 'exam' in cmd else 'ember test'}"
+              + (f" in {self.parallel} browsers" if "exam" in cmd else
+                 " (no filter-free exam run: filter, 1 browser or no ember-exam in package.json)"), flush=True)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", bufsize=1)
         lines = queue.Queue()
 

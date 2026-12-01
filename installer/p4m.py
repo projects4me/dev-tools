@@ -1645,6 +1645,14 @@ def _test_checkout(args, repo: str) -> Path:
     return src
 
 
+def _test_parallel() -> int:
+    """Browsers of an unfiltered Prometheus run: PROMETHEUS_TEST_PARALLEL in p4m.env, default 2 (1 = ember test)."""
+    raw = settings().get("PROMETHEUS_TEST_PARALLEL", str(testenv.PROMETHEUS_PARALLEL))
+    if not raw.strip().isdigit() or int(raw) < 1:
+        raise ValueError(f"PROMETHEUS_TEST_PARALLEL: not a browser count: {raw!r} (e.g. 2)")
+    return int(raw)
+
+
 def _test_container(base: str, src: Path, dest: str, wait_port: int | None = None) -> str:
     """The container to run `src`'s tests in: `base` if it serves `src`, else a throwaway one."""
     try:
@@ -1826,9 +1834,10 @@ def cmd_test(args) -> None:
         src = _test_checkout(args, "prometheus")
         try:
             box = testenv.PrometheusTestContainer(
-                src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY))
+                src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY),
+                parallel=_test_parallel())
         except ValueError as e:
-            raise P4MError(f"PROMETHEUS_TEST_MEMORY: {e}")
+            raise P4MError(str(e))
         fixing = t == "lint" and (args.clean_todo or args.prune or args.styles)
         # a fix writes back, so it runs on the branch alone; a conflict exits before the container is built
         merge = None if fixing else _merge_with_dev(src)
