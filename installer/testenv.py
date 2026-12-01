@@ -84,7 +84,25 @@ CGROUP_EVENTS = ("/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.o
 # testem's report of a browser that went away
 BROWSER_GONE = re.compile(r"browser (exited|disconnected)|Browser .*(crashed|disconnected)|"
                           r"Chrome (exited|crashed)|disconnected,? .*reconnect", re.I)
-LINT_SCRIPTS = ("lint:js", "lint:hbs")     # package.json scripts, as Prometheus CI runs them
+LINT_SCRIPTS = ("lint:js", "lint:hbs")     # fallback when the checkout's ci.yml can't be read
+CI_WORKFLOW = Path(".github") / "workflows" / "ci.yml"
+CI_LINT_STEP = re.compile(r"^\s*(?:-\s+)?run:\s*npm run (lint[\w:-]*|test:lint[\w-]*)\s*$")
+STYLE_STATE = ("scripts/legacy-styles.json", "scripts/style-guards.json")    # what lint:styles --update rewrites
+
+
+def ci_lint_scripts(checkout):
+    """The lint and lint-test `npm run` steps of the checkout's ci.yml, in order (LINT_SCRIPTS when it is
+    missing, unreadable or names none)."""
+    try:
+        text = (Path(checkout) / CI_WORKFLOW).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return LINT_SCRIPTS
+    found = []
+    for line in text.splitlines():
+        m = CI_LINT_STEP.match(line)
+        if m and m.group(1) not in found:
+            found.append(m.group(1))
+    return tuple(found) or LINT_SCRIPTS
 LINT_TODO, ESLINT_SUPPRESSIONS = ".lint-todo", "eslint-suppressions.json"    # what the lint fixes rewrite
 TEST_TIMEOUT = 900       # seconds for one `ember test`
 STUCK_GRACE = 20          # seconds after a hang marker before the run is stopped (the other tests may still finish)
@@ -839,9 +857,9 @@ class PrometheusTestContainer(CopiedSourceContainer):
         return cmd
 
     def lint_commands(self):
-        """[(script, command)] for the lint scripts CI runs before the tests."""
+        """[(script, command)] for the lint scripts the checkout's ci.yml runs before the tests."""
         return [(name, ["docker", "exec", "-w", "/prometheus", self.name, "npm", "run", name])
-                for name in LINT_SCRIPTS]
+                for name in ci_lint_scripts(self.checkout)]
 
     def run_lint(self):
         """Run every lint script on the synced source and print its output under a `== <script> (exit N)`
@@ -854,9 +872,9 @@ class PrometheusTestContainer(CopiedSourceContainer):
             worst = worst or r.returncode
         return worst
 
-    def fix_lint(self, clean_todo=(), prune=False):
+    def fix_lint(self, clean_todo=(), prune=False, styles=False):
         """Run the todo/suppression fixes inside the container (never a host npx) and copy `.lint-todo` and
-        `eslint-suppressions.json` back to the checkout. Returns the worst exit code."""
+        `eslint-suppressions.json` (and the style state with `styles`) back to the checkout. Returns the worst exit code."""
         worst = 0
         cmds, rewritten = [], []
         for f in clean_todo:
@@ -866,6 +884,9 @@ class PrometheusTestContainer(CopiedSourceContainer):
         if prune:
             cmds.append(("lint:js:prune", ["npm", "run", "lint:js:prune"]))
             rewritten.append(ESLINT_SUPPRESSIONS)
+        if styles:
+            cmds.append(("lint:styles --update", ["npm", "run", "lint:styles", "--", "--update"]))
+            rewritten.extend(STYLE_STATE)
         for label, cmd in cmds:
             r = subprocess.run(["docker", "exec", "-w", self.root, self.name, *cmd], stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")

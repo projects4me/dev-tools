@@ -195,6 +195,23 @@ class JudgeTest(unittest.TestCase):
         self.assertTrue(r.summary.startswith("lint: 2 errors"))
         self.assertFalse(tests.judge(r, set())[0])
 
+    def test_new_ci_steps_become_failures(self):
+        out = ("== test:lint-rules (exit 1)\nTAP version 13\nok 1 - fine\nnot ok 2 - no-bare-strings rejects x\n"
+               "== lint:styles (exit 1)\n> p4m@1 lint:styles\n"
+               "scripts/style-guards.json: the record is stale: run `npm run lint:styles -- --update` and commit it\n"
+               "\nlint:styles: 1 problem(s). See docs/ci/lint.md.\n")
+        r = self._lint(out)
+        self.assertEqual(r.failures, ["test:lint-rules: no-bare-strings rejects x",
+                                      "lint:styles: scripts/style-guards.json: the record is stale: run "
+                                      "`npm run lint:styles -- --update` and commit it"])
+        self.assertIn("p4m test lint --styles", r.summary)
+        self.assertFalse(tests.judge(r, set())[0])
+
+    def test_clean_new_steps_pass(self):
+        out = ("== test:lint-rules (exit 0)\nok 1 - fine\n== lint:styles (exit 0)\nlint:styles: ok\n"
+               "== test:lint-styles (exit 0)\nok 1 - x\n")
+        self.assertEqual(self._lint(out, 0).summary, "lint: OK")
+
     def test_stale_suppression_prints_the_prune_command(self):
         out = ("== lint:js (exit 1)\nThere are suppressions left that do not occur anymore. "
                "Consider re-running the command with `--prune-suppressions`.\n")

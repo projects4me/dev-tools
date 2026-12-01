@@ -199,10 +199,65 @@ class LintRunTest(unittest.TestCase):
         self.assertEqual(box.lint_commands()[0][1][-3:], ["npm", "run", "lint:js"])
 
 
+class CiLintScriptsTest(unittest.TestCase):
+    """The lint steps come from the checkout's ci.yml, falling back to LINT_SCRIPTS."""
+
+    CI = """jobs:
+  test:
+    steps:
+    - name: Lint JavaScript
+      run: npm run lint:js
+    - run: npm run lint:hbs
+    - name: Test our template-lint rules
+      run: npm run test:lint-rules
+    - name: Lint style layers
+      run: npm run lint:styles
+    - run: npm run test:lint-styles
+    - name: Run Ember test
+      run: |
+        npm run build
+        ember test
+"""
+
+    def _scripts(self, text=None):
+        with tempfile.TemporaryDirectory() as d:
+            if text is not None:
+                f = Path(d) / testenv.CI_WORKFLOW
+                f.parent.mkdir(parents=True)
+                f.write_text(text, encoding="utf-8")
+            return testenv.ci_lint_scripts(d)
+
+    def test_reads_the_lint_and_lint_test_steps_in_order(self):
+        self.assertEqual(self._scripts(self.CI), ("lint:js", "lint:hbs", "test:lint-rules", "lint:styles",
+                                                  "test:lint-styles"))
+
+    def test_missing_ci_yml_falls_back(self):
+        self.assertEqual(self._scripts(), testenv.LINT_SCRIPTS)
+
+    def test_ci_yml_without_lint_steps_falls_back(self):
+        self.assertEqual(self._scripts("steps:\n- run: npm test\n"), testenv.LINT_SCRIPTS)
+
+    def test_unreadable_ci_yml_falls_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / testenv.CI_WORKFLOW
+            f.parent.mkdir(parents=True)
+            f.write_bytes(b"\xff\xfe\x00bad")
+            self.assertEqual(testenv.ci_lint_scripts(d), testenv.LINT_SCRIPTS)
+
+    def test_lint_commands_use_the_ci_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / testenv.CI_WORKFLOW
+            f.parent.mkdir(parents=True)
+            f.write_text(self.CI, encoding="utf-8")
+            box = testenv.PrometheusTestContainer(d, Path(d))
+            self.assertEqual([n for n, _ in box.lint_commands()][-1], "test:lint-styles")
+            self.assertEqual(box.lint_commands()[3][1][-3:], ["npm", "run", "lint:styles"])
+
+
 class FixLintTest(unittest.TestCase):
     """fix_lint runs the todo/suppression fixes in the container, then copies back what they rewrote."""
 
-    def _run(self, code, clean_todo=("app/a.hbs",), prune=True, copied=True, box=None):
+    def _run(self, code, clean_todo=("app/a.hbs",), prune=True, copied=True, box=None, styles=False):
         box = box or testenv.PrometheusTestContainer(".", Path("."))
         calls = []
         box.copy_lint_state_back = lambda rels: calls.append(rels) or copied
@@ -212,7 +267,7 @@ class FixLintTest(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(testenv.subprocess, "run", return_value=done) as run, \
                 contextlib.redirect_stdout(out):
-            rc = box.fix_lint(list(clean_todo), prune)
+            rc = box.fix_lint(list(clean_todo), prune, styles)
         return rc, calls, run.call_args_list, out.getvalue()
 
     def test_commands_run_in_the_container_and_state_is_copied(self):
@@ -222,6 +277,11 @@ class FixLintTest(unittest.TestCase):
         self.assertTrue(all(c[:2] == ["docker", "exec"] for c in cmds))
         self.assertEqual(cmds[0][-3:], ["./node_modules/.bin/ember-template-lint", "app/a.hbs", "--clean-todo"][-3:])
         self.assertEqual(cmds[1][-3:], ["npm", "run", "lint:js:prune"])
+
+    def test_styles_fix_updates_and_copies_the_style_state_back(self):
+        rc, calls, runs, _ = self._run(0, clean_todo=(), prune=False, styles=True)
+        self.assertEqual((rc, calls), (0, [["scripts/legacy-styles.json", "scripts/style-guards.json"]]))
+        self.assertEqual(runs[0].args[0][-5:], ["npm", "run", "lint:styles", "--", "--update"])
 
     def test_failure_copies_nothing_back(self):
         rc, calls, _, _ = self._run(1)
