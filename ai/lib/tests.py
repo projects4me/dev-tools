@@ -574,7 +574,7 @@ def cmd_baseline(args):
     git(repo, "fetch", "-q", "origin")
     sha = git(repo, "rev-parse", f"origin/{base_branch(repo)}")
     if args.force:
-        (STATE_DIR / f"baseline-{repo}.json").unlink(missing_ok=True)
+        baseline.forget(repo, sha)
     base = baseline.require(repo, sha, SUITES[repo], lambda suite, wt: run_suite(repo, suite, wt))
     for suite, names in base.items():
         say(f"{suite}: {len(names)} failing on {sha[:8]}")
