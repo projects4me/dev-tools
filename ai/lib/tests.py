@@ -308,13 +308,25 @@ def lint(src):
     return SuiteResult("lint", "\n".join(lines), failures, log, code or 1, len(failures))
 
 
-def hermes(src):
-    code, out, log = _run_logged(f"hermes{_tag(src)}", _p4m("test", "hermes", "--src", str(src)))
+def _node_test_result(name, out, log, code):
+    """SuiteResult from `node --test` TAP output (the `# tests/pass/fail` summary and `not ok` lines)."""
     tail = [l.strip() for l in out.splitlines() if re.search(r"^# (tests|pass|fail)\b", l.strip())]
     failures = re.findall(r"^not ok \d+ - (.*)$", out, flags=re.M)
     failed = _int(re.search(r"^# fail (\d+)", out, flags=re.M))
-    return SuiteResult("hermes", "hermes: " + (", ".join(tail) or "no summary (see log)"), failures, log, code,
+    return SuiteResult(name, f"{name}: " + (", ".join(tail) or "no summary (see log)"), failures, log, code,
                        failed, _int(re.search(r"^# tests (\d+)", out, flags=re.M)))
+
+
+def hermes(src):
+    code, out, log = _run_logged(f"hermes{_tag(src)}", _p4m("test", "hermes", "--src", str(src)))
+    return _node_test_result("hermes", out, log, code)
+
+
+def deltos(src):
+    """deltos: `npm test` (node --test) on the checkout itself, no container."""
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    code, out, log = _run_logged(f"deltos{_tag(src)}", [npm, "test"], cwd=src)
+    return _node_test_result("deltos", out, log, code)
 
 
 def devtools(src):
@@ -344,6 +356,7 @@ SUITES = {
     "gaia": ["api", "phpunit"],
     "prometheus": ["lint", "ember"],
     "hermes": ["hermes"],
+    "deltos": ["deltos"],
     "dev-tools": ["unittest"],
 }
 
@@ -356,6 +369,7 @@ def run_suite(repo, suite, src, targets=None, slot=None):
             "lint": lambda: lint(src),
             "ember": lambda: ember(src, targets.get("ember")),
             "hermes": lambda: hermes(src),
+            "deltos": lambda: deltos(src),
             "unittest": lambda: devtools(src)}[suite]()
 
 

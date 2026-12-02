@@ -32,7 +32,8 @@ from . import cost, gaiabase, gaiapack, results, reviewrecord, sizecheck, workfl
 from .common import (AiError, PROJECT_FOR_REPO, REPOS, STATE_DIR, announce_checkout, base_branch, config, git, ody,
                      require_matching_workspace, say, tracker_call)
 
-SHORTCODE = {"A Gaia": "agaia", "A Prometheus": "aprom", "A Hermes": "ah", "A Ares": "aa", "A Dev Tool": "adt"}
+SHORTCODE = {"A Gaia": "agaia", "A Prometheus": "aprom", "A Hermes": "ah", "A Ares": "aa", "A Dev Tool": "adt",
+             "A Deltos": "ad"}
 REQUIRED = ("title", "files", "what", "why")
 
 
