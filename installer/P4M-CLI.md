@@ -104,7 +104,7 @@ started from the same image, env, network and mounts with the source pointed her
 Gaia suites share the pr4m_test database, so without `--slot` they run one at a time (a lock serialises them).
 **Test slots** let several run at once: slot K (1..`TEST_SLOTS`) owns database `pr4m_test_K` and container
 `p4m-test-gaia-slotK`, and has its own lock. The slot databases are cloned (`CREATE DATABASE … TEMPLATE`, seconds)
-from a template the api-tester harness seeds once per key: the checkout's model metadata (`app/metadata`) and seeds
+from a template the api-tester harness seeds once per key: the checkout's model metadata (`app/metadata`), its migration DDL code (`core/mvc/db/migration`) and seeds
 (`db/seeds`, the harness script). The schema is the checkout's, not pr4m's: a build dumps pr4m into a scratch
 database `pr4m_src_<key>`, migrates it with the checkout's code in the slot's container, seeds the template from it
 (`SOURCE_DB`) and drops it, so branches that add different models test in parallel and pr4m is never migrated.

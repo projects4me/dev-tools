@@ -39,6 +39,7 @@ MAX_TEMPLATES = 16
 SEED_SCRIPT = "tools/api-tester/harness/prepare-test-db.sh"
 SEED_DIRS = ("db/seeds",)
 METADATA_DIRS = ("app/metadata",)
+MIGRATION_DIRS = ("core/mvc/db/migration",)
 FIXTURES = "tools/api-tester/fixtures/default.json"
 SOURCE_DB = "pr4m"
 SCRATCH_PREFIX = "pr4m_src"
@@ -112,11 +113,16 @@ def metadata_files(src):
     return _files_in(Path(src), METADATA_DIRS)
 
 
+def migration_files(src):
+    """The checkout's DDL builders, which turn the metadata into the schema (relative paths, sorted)."""
+    return _files_in(Path(src), MIGRATION_DIRS)
+
+
 def template_key(src):
-    """What a template depends on: the checkout's model metadata and seed sources (line endings normalised, so a
-    CRLF checkout of the same files gives the same key)."""
+    """What a template depends on: the checkout's model metadata, the migration DDL code and the seed sources
+    (line endings normalised, so a CRLF checkout of the same files gives the same key)."""
     h = hashlib.sha256()
-    for rel in metadata_files(src) + seed_files(src):
+    for rel in metadata_files(src) + migration_files(src) + seed_files(src):
         h.update(f"file:{rel}\n".encode("utf-8"))
         h.update((Path(src) / rel).read_bytes().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]

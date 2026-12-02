@@ -110,6 +110,23 @@ class TemplateKeyTest(unittest.TestCase):
         self.assertEqual(testslots.metadata_files(self.src), ["app/metadata/model/Skill.php"])
 
 
+    def test_key_follows_the_migration_ddl_code_only(self):
+        key = testslots.template_key(self.src)
+        ddl = self.src / "core" / "mvc" / "db" / "migration" / "PostgresSearchDdl.php"
+        ddl.parent.mkdir(parents=True)
+        ddl.write_bytes(b"<?php // v1\n")
+        added = testslots.template_key(self.src)
+        self.assertNotEqual(key, added)
+        ddl.write_bytes(b"<?php // v1\r\n")
+        self.assertEqual(added, testslots.template_key(self.src))
+        ddl.write_bytes(b"<?php // v2\n")
+        self.assertNotEqual(added, testslots.template_key(self.src))
+        self.assertEqual(testslots.migration_files(self.src), ["core/mvc/db/migration/PostgresSearchDdl.php"])
+        before = testslots.template_key(self.src)
+        (self.src / "core" / "mvc" / "db" / "Other.php").write_bytes(b"<?php\n")
+        self.assertEqual(before, testslots.template_key(self.src))
+
+
 def make_checkout(path, seed):
     (path / "db" / "seeds").mkdir(parents=True)
     (path / "db" / "seeds" / "a.sql").write_text(seed, encoding="utf-8")
