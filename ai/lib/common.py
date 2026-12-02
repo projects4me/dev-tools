@@ -29,11 +29,11 @@ CONFIG_FILE = AI_DIR / "config.json"
 
 REPOS = {"gaia": "Projects4Me/gaia", "prometheus": "Projects4Me/prometheus",
          "hermes": "Projects4Me/hermes", "ares": "Projects4Me/ares",
-         "dev-tools": "Projects4Me/dev-tools", "pr4m": "Projects4Me/Pr4M"}
+         "deltos": "Projects4Me/deltos", "dev-tools": "Projects4Me/dev-tools", "pr4m": "Projects4Me/Pr4M"}
 PROJECT_FOR_REPO = {"gaia": "A Gaia", "prometheus": "A Prometheus", "hermes": "A Hermes", "ares": "A Ares",
-                    "dev-tools": "A Dev Tool", "pr4m": "A Gaia"}
-# The branch PRs target; the service repos use dev, the tooling and the workspace root use main.
-BASE_BRANCH = {"dev-tools": "main", "pr4m": "main"}
+                    "deltos": "A Deltos", "dev-tools": "A Dev Tool", "pr4m": "A Gaia"}
+# The branch PRs target; the service repos use dev, the tooling, deltos and the workspace root use main.
+BASE_BRANCH = {"deltos": "main", "dev-tools": "main", "pr4m": "main"}
 REPO_PATH = {"pr4m": "."}
 
 

@@ -9,7 +9,8 @@
     "A Prometheus": "prometheus",
     "A Hermes": "hermes",
     "A Ares": "ares",
-    "A Dev Tool": "dev-tools"
+    "A Dev Tool": "dev-tools",
+    "A Deltos": "deltos"
   },
   "milestones": [],
   "acceptAssignmentsFrom": [],
