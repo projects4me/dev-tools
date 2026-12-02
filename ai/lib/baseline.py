@@ -6,36 +6,81 @@ branch being worked on is never touched.
 """
 
 import json
+import os
 import shutil
+import time
 
 from .common import AiError, STATE_DIR, git, p4m, run, say, state_locked
 
 BASELINE_DIR = STATE_DIR / "baseline"
 SCHEMA = "checkout"          # entries recorded before the test database took the checkout's schema are discarded
 LOCK_WAIT = 3 * 3600         # another run's baseline runs whole suites: wait for it rather than fail
+KEEP_COMMITS = 5             # parallel Talos runs sit on a few merge-bases: keep each one's baseline, oldest dropped
+REPLACE_TRIES = 20           # Windows refuses to replace a file another run is reading: retry briefly
+REPLACE_PAUSE = 0.05
 
 
 def _file(repo):
     return STATE_DIR / f"baseline-{repo}.json"
 
 
+def _commits(repo):
+    """{sha: {suite: [failing test names]}}, oldest saved first. Reads the single-commit file of earlier versions;
+    an unreadable file, another schema or another shape is no baseline."""
+    try:
+        data = json.loads(_file(repo).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        return {}
+    commits = {data["sha"]: data.get("suites")} if "sha" in data else data.get("commits")
+    if not isinstance(commits, dict):
+        return {}
+    return {sha: suites for sha, suites in commits.items() if isinstance(sha, str) and isinstance(suites, dict)}
+
+
+def _write(repo, commits):
+    """Replaces the file whole, so a reader never sees half of it. Callers hold the baseline lock."""
+    STATE_DIR.mkdir(exist_ok=True)
+    path = _file(repo)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({"schema": SCHEMA, "commits": commits}, indent=2), encoding="utf-8")
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(REPLACE_PAUSE)
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise AiError(f"could not write the {repo} baseline {path}: {e}")
+
+
 def load(repo, sha):
     """{suite: [failing test names]} recorded for base commit `sha` (may hold only some suites)."""
-    path = _file(repo)
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data.get("suites", {}) if data.get("sha") == sha and data.get("schema") == SCHEMA else {}
+    return _commits(repo).get(sha, {})
 
 
 def save(repo, sha, suite, failures):
-    path = _file(repo)
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if data.get("sha") != sha or data.get("schema") != SCHEMA:
-        data = {"sha": sha, "schema": SCHEMA, "suites": {}}
-    data["suites"][suite] = sorted(set(failures))
-    STATE_DIR.mkdir(exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Records `suite`'s failures on `sha`, makes `sha` the newest commit and drops all but the newest
+    KEEP_COMMITS. Callers hold the baseline lock."""
+    commits = _commits(repo)
+    suites = commits.pop(sha, {})
+    suites[suite] = sorted(set(failures))
+    commits[sha] = suites
+    _write(repo, dict(list(commits.items())[-KEEP_COMMITS:]))
+
+
+def forget(repo, sha):
+    """Drops the baseline recorded for `sha`, keeping the other commits', so the next require runs it again."""
+    with state_locked(f"baseline-{repo}", wait_seconds=LOCK_WAIT,
+                      waiting=f"waiting for another run's {repo} baseline"):
+        commits = _commits(repo)
+        if commits.pop(sha, None) is not None:
+            _write(repo, commits)
 
 
 def worktree(repo, sha):

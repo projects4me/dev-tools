@@ -1,6 +1,7 @@
 """Unit tests for dev-tools/ai's deterministic helpers. Run: python -m unittest discover -s tests"""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -576,6 +577,106 @@ class BaselineSchemaTest(unittest.TestCase):
             self.assertEqual(baseline.load("gaia", "abc"), {})
             baseline.save("gaia", "abc", "models", ["y"])
             self.assertEqual(baseline.load("gaia", "abc"), {"models": ["y"]})
+
+
+class BaselineCacheTest(unittest.TestCase):
+    """Baselines are kept per base commit, so parallel runs on different merge-bases don't evict each other."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        from lib import baseline
+        self.baseline = baseline
+        patcher = mock.patch.object(baseline, "STATE_DIR", Path(self.dir.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_second_commit_keeps_the_first(self):
+        self.baseline.save("prometheus", "aaa", "ember", ["x"])
+        self.baseline.save("prometheus", "bbb", "ember", ["y"])
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": ["x"]})
+        self.assertEqual(self.baseline.load("prometheus", "bbb"), {"ember": ["y"]})
+
+    def test_a_commit_keeps_its_other_suites(self):
+        self.baseline.save("gaia", "aaa", "models", ["x"])
+        self.baseline.save("gaia", "aaa", "api", ["y"])
+        self.assertEqual(self.baseline.load("gaia", "aaa"), {"models": ["x"], "api": ["y"]})
+
+    def test_the_oldest_commits_are_pruned_beyond_the_limit(self):
+        shas = [f"sha{i}" for i in range(self.baseline.KEEP_COMMITS + 2)]
+        for sha in shas:
+            self.baseline.save("prometheus", sha, "ember", [])
+        self.assertEqual(self.baseline.load("prometheus", shas[0]), {})
+        self.assertEqual(self.baseline.load("prometheus", shas[1]), {})
+        for sha in shas[2:]:
+            self.assertEqual(self.baseline.load("prometheus", sha), {"ember": []})
+
+    def test_saving_again_makes_a_commit_the_newest(self):
+        limit = self.baseline.KEEP_COMMITS
+        for i in range(limit):
+            self.baseline.save("prometheus", f"sha{i}", "ember", [])
+        self.baseline.save("prometheus", "sha0", "ember", ["x"])
+        self.baseline.save("prometheus", "new", "ember", [])
+        self.assertEqual(self.baseline.load("prometheus", "sha0"), {"ember": ["x"]})
+        self.assertEqual(self.baseline.load("prometheus", "sha1"), {})
+
+    def test_the_single_commit_file_still_loads_and_is_kept(self):
+        old = Path(self.dir.name) / "baseline-prometheus.json"
+        old.write_text(json.dumps({"sha": "aaa", "schema": "checkout", "suites": {"ember": ["x"]}}), encoding="utf-8")
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": ["x"]})
+        self.assertEqual(self.baseline.load("prometheus", "bbb"), {})
+        self.baseline.save("prometheus", "bbb", "ember", [])
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": ["x"]})
+        self.assertEqual(self.baseline.load("prometheus", "bbb"), {"ember": []})
+
+    def test_an_unreadable_file_is_an_empty_baseline(self):
+        (Path(self.dir.name) / "baseline-prometheus.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {})
+        self.baseline.save("prometheus", "aaa", "ember", [])
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": []})
+
+    def test_a_file_of_another_shape_is_an_empty_baseline(self):
+        path = Path(self.dir.name) / "baseline-prometheus.json"
+        for data in ({"schema": "checkout", "commits": []}, {"schema": "checkout", "commits": None},
+                     {"schema": "checkout", "commits": {"aaa": []}}, {"schema": "checkout", "sha": "aaa", "suites": None},
+                     ["not", "a", "dict"]):
+            path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(self.baseline.load("prometheus", "aaa"), {}, data)
+            self.baseline.save("prometheus", "aaa", "ember", [])
+            self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": []}, data)
+
+    def test_a_replace_refused_while_another_run_reads_is_retried(self):
+        real = os.replace
+        calls = []
+
+        def refuse_once(src, dst):
+            calls.append(src)
+            if len(calls) == 1:
+                raise PermissionError("in use")
+            real(src, dst)
+
+        with mock.patch.object(self.baseline.os, "replace", side_effect=refuse_once), \
+                mock.patch.object(self.baseline.time, "sleep"):
+            self.baseline.save("prometheus", "aaa", "ember", ["x"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {"ember": ["x"]})
+
+    def test_a_replace_that_keeps_failing_is_a_clear_error_and_leaves_no_temporary_file(self):
+        from lib.common import AiError
+        with mock.patch.object(self.baseline.os, "replace", side_effect=PermissionError("in use")), \
+                mock.patch.object(self.baseline.time, "sleep"):
+            with self.assertRaises(AiError):
+                self.baseline.save("prometheus", "aaa", "ember", [])
+        self.assertEqual(list(Path(self.dir.name).iterdir()), [])
+
+    def test_forget_drops_only_that_commit(self):
+        self.baseline.save("prometheus", "aaa", "ember", ["x"])
+        self.baseline.save("prometheus", "bbb", "ember", ["y"])
+        with mock.patch.object(self.baseline, "state_locked") as locked:
+            self.baseline.forget("prometheus", "aaa")
+        locked.assert_called_once()
+        self.assertEqual(self.baseline.load("prometheus", "aaa"), {})
+        self.assertEqual(self.baseline.load("prometheus", "bbb"), {"ember": ["y"]})
 
 
 class RunWorkspaceSrcTest(unittest.TestCase):
