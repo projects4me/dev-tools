@@ -42,7 +42,7 @@ def make_agent(**overrides):
 
 def issue(key, project="A Gaia", depends=(), **kw):
     return {"key": key, "project": project, "subject": f"Do {key}", "description": f"<p>{key}</p>",
-            "complexity": "simple", "dependsOn": list(depends), "estimatedFiles": 3, **kw}
+            "complexity": "simple", "dependsOn": list(depends), "estimatedFiles": 3, "estimateHours": 2, **kw}
 
 
 def block(*issues, summary="Build it"):
@@ -146,6 +146,25 @@ class PlanTest(unittest.TestCase):
             parse(estimatedFiles=16, sizeReason="x")
         raw = {"summary": "s", "issues": [{k: v for k, v in issue("a").items() if k != "estimatedFiles"}]}
         with self.assertRaisesRegex(ValueError, "estimatedFiles"):
+            plan.parse(json.dumps(raw), PROJECTS)
+
+    def test_estimate_hours(self):
+        def parse(**kw):
+            return plan.parse(json.dumps({"summary": "s", "issues": [issue("a", **kw)]}), PROJECTS)["issues"][0]
+        for good, want in ((0.5, 0.5), (3, 3), (12.5, 12.5), (6.0, 6), (40, 40)):
+            self.assertEqual(parse(estimateHours=good)["estimateHours"], want)
+        for bad in ("3", True, None):
+            with self.assertRaisesRegex(ValueError, "estimateHours: required"):
+                parse(estimateHours=bad)
+        for bad in (0, -1, 0.25):
+            with self.assertRaisesRegex(ValueError, "less than 0.5"):
+                parse(estimateHours=bad)
+        with self.assertRaisesRegex(ValueError, "not in steps of 0.5"):
+            parse(estimateHours=2.7)
+        with self.assertRaisesRegex(ValueError, "estimateHours: 40.5 is more than 40; split"):
+            parse(estimateHours=40.5)
+        raw = {"summary": "s", "issues": [{k: v for k, v in issue("a").items() if k != "estimateHours"}]}
+        with self.assertRaisesRegex(ValueError, "estimateHours"):
             plan.parse(json.dumps(raw), PROJECTS)
 
     def test_cycles_and_order(self):
@@ -540,7 +559,8 @@ class FakeKb:
 class FakeTracker:
     def __init__(self, fail_on=None):
         self.created, self.fail_on, self.next, self.milestones, self.attached = [], fail_on, 5000, [], []
-        self.links, self.refuse, self.appended = [], {}, []
+        self.links, self.refuse, self.appended, self.estimates = [], {}, [], []
+        self.estimate_fails = False
 
     def create_issue(self, project, subject, description, type_, priority, complexity, assignee, milestone):
         if self.fail_on and self.fail_on in subject:
@@ -561,6 +581,11 @@ class FakeTracker:
 
     def append_description(self, number, text):
         self.appended.append((number, text))
+
+    def log_estimate(self, number, hours, description):
+        if self.estimate_fails:
+            raise RuntimeError("timelog refused")
+        self.estimates.append((number, hours, description))
 
     def attach_png(self, number, name, png):
         if getattr(self, "attach_fails", False):
@@ -811,6 +836,57 @@ class IdeasFlowTest(TempDb):
         self.assertEqual(self.client.plans[0]["status"], "created")              # the issue itself is fine
         self.assertIn("could not be attached", self.client.messages[-1]["body"])
         self.assertNotIn("(attached)", self.tracker.created[0][1])
+
+    def test_estimates_are_logged_once_on_the_created_issues(self):
+        self.approve(issue("ui", "A Prometheus", ["api"], estimateHours=6.5), issue("api"))
+        self.assertEqual(self.tracker.estimates, [(5001, 2, "Planned by Agent Nestor (idea #7)"),
+                                                  (5002, 6.5, "Planned by Agent Nestor (idea #7)")])
+        self.assertEqual(self.tracker.created[0][1], "<p>api</p><p><strong>Estimated files:</strong> 3</p>")
+
+    def test_a_resumed_approval_logs_each_estimate_once(self):
+        self.tracker.fail_on = "ui"
+        plan_id = self.approve(issue("api", estimateHours=1), issue("ui", estimateHours=4))
+        self.assertEqual(self.client.plans[0]["status"], "failed")
+        self.assertEqual([n for n, _, _ in self.tracker.estimates], [5001])
+        self.tracker.fail_on = None
+        self.client.set_plan_status(plan_id, "approved")
+        self.worker.handle(("approve", 7, plan_id))
+        self.assertEqual([(n, h) for n, h, _ in self.tracker.estimates], [(5001, 1), (5002, 4)])
+
+    def test_an_estimate_that_fails_is_reported(self):
+        self.tracker.estimate_fails = True
+        self.approve(issue("api", estimateHours=3))
+        self.assertEqual(self.client.plans[0]["status"], "created")              # the issue itself is fine
+        self.assertIn("Some estimates could not be logged (enter them by hand): 3h on agaia-5001 (timelog refused)",
+                      self.client.messages[-1]["body"])
+
+    def test_after_one_failed_estimate_gaia_is_not_asked_again(self):
+        self.tracker.estimate_fails = True
+        calls = []
+        failing = self.tracker.log_estimate
+        self.tracker.log_estimate = lambda *a: (calls.append(a[0]), failing(*a))
+        self.approve(issue("api", estimateHours=3), issue("docs", estimateHours=1))
+        self.assertEqual(calls, [5001])
+        self.assertIn("3h on agaia-5001 (timelog refused); 1h on agaia-5002 (not tried after the first failure)",
+                      self.client.messages[-1]["body"])
+
+    def test_a_failed_estimate_is_reported_when_the_plan_then_stops(self):
+        self.tracker.estimate_fails, self.tracker.fail_on = True, "ui"
+        self.approve(issue("api", estimateHours=3), issue("ui"))
+        self.assertEqual(self.client.plans[0]["status"], "failed")
+        said = [m["body"] for m in self.client.messages if m["role"] == "system"]
+        self.assertIn("Created 1 of 2", said[-2])
+        self.assertIn("3h on agaia-5001 (timelog refused)", said[-1])
+
+    def test_a_plan_from_before_estimates_still_approves(self):
+        old = plan.parse(plan.extract(block(issue("api")))[1], PROJECTS)["issues"][0]
+        del old["estimateHours"]                                                  # stored before this field existed
+        self.client.add_plan(7, {"summary": "s", "issues": [old]})
+        plan_id = self.client.plans[0]["id"]
+        self.client.set_plan_status(plan_id, "approved")
+        self.worker.handle(("approve", 7, plan_id))
+        self.assertEqual(([s for s, _, _ in self.tracker.created], self.tracker.estimates), (["Do api"], []))
+        self.assertIn("agaia-5001 (the plan has no estimate)", self.client.messages[-1]["body"])
 
     def test_a_failed_render_doesnt_cost_a_correction_round(self):
         self.conv.renderer = FakeRenderer(fail=True)

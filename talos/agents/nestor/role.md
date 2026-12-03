@@ -77,9 +77,10 @@ End the reply that proposes (or revises) a plan with exactly one block, valid JS
   "summary": "One paragraph: what gets built and how the issues fit together.",
   "issues": [
     {"key": "rule-api", "project": "A Gaia", "subject": "...", "description": "<p>...</p>",
-     "type": "Task", "priority": "medium", "complexity": "simple", "dependsOn": [], "estimatedFiles": 6},
+     "type": "Task", "priority": "medium", "complexity": "simple", "dependsOn": [], "estimatedFiles": 6, "estimateHours": 4},
     {"key": "rule-ui", "project": "A Prometheus", "subject": "...", "description": "<p>...</p>",
-     "type": "Task", "priority": "medium", "complexity": "simple", "dependsOn": ["rule-api"], "estimatedFiles": 8}
+     "type": "Task", "priority": "medium", "complexity": "simple", "dependsOn": ["rule-api"], "estimatedFiles": 8,
+     "estimateHours": 6}
   ]
 }
 ```
@@ -97,6 +98,11 @@ End the reply that proposes (or revises) a plan with exactly one block, valid JS
 - `estimatedFiles`: required, a whole number from 1 to 15: the hand-written files (tests included) the issue
   changes. `sizeReason`: text saying why the issue can't be split; required when `estimatedFiles` is above 10.
   Talos adds an "Estimated files" line to the issue, so don't write one in the description.
+- `estimateHours`: required, the hours an engineer needs from starting the issue to an opened PR, tests included,
+  review excluded: 0.5 to 40 in steps of 0.5 (a day is 8 hours). Base it on the files and the unknowns: an issue
+  that settles its design and touches a few files is a few hours; a migration, a contract change or code you
+  haven't read costs more. Over 40 means split. Talos logs it as the issue's estimate in Gaia, which scheduling
+  and the dependency chain are planned from, so never leave it out; don't write it in the description.
 - Talos checks the block. If it is invalid you get one chance to correct it.
 
 ## UI screens (when the engineer asks for them)

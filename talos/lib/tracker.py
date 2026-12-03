@@ -224,6 +224,15 @@ class Tracker:
             "project": project, "subject": subject, "description": description, "type": type_,
             "priority": priority, "complexity": complexity, "assignee": assignee, "milestone": milestone})["created"]
 
+    DAY_MINUTES = 480       # a Gaia time log's day is 8 hours, as gaia-mcp log_time counts it
+
+    def log_estimate(self, number, hours, description):
+        """Log `hours` (steps of 0.5) as the issue's estimate, as days, hours and minutes."""
+        minutes = round(hours * 60)
+        return self._call(self.tools.log_time, {
+            "issue_number": number, "kind": "estimate", "description": description,
+            "days": minutes // self.DAY_MINUTES, "hours": minutes % self.DAY_MINUTES // 60, "minutes": minutes % 60})
+
     MILESTONES_TTL = 600
 
     def milestones(self, project):
