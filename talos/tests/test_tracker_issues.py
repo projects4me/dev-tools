@@ -106,5 +106,32 @@ class LinkIssuesTest(unittest.TestCase):
         self.assertIn("cycle", str(c.exception))
 
 
+class LogEstimateTest(unittest.TestCase):
+    def test_hours_are_logged_as_an_estimate_in_days_of_8_hours(self):
+        class Gaia:
+            def __init__(self):
+                self.posted = []
+
+            def issue_by_number(self, number, rels=None):
+                return {"id": "i9", "issueNumber": number, "projectId": "p1", "projectShortcode": "adt"}
+
+            def request(self, method, path, body=None):
+                self.posted.append((method, path, body["data"]["attributes"]))
+
+        gaia = Gaia()
+        t = Tracker(SimpleNamespace(name="nestor"), gaia=gaia, env={})
+        t.log_estimate(9, 12.5, "Planned by Agent Nestor")
+        for hours in (0.5, 8, 40):
+            t.log_estimate(9, hours, "x")
+        (method, path, first), *rest = gaia.posted
+        self.assertEqual((method, path), ("POST", "timelog"))
+        self.assertEqual({k: first[k] for k in ("issueId", "context", "days", "hours", "minutes", "description")},
+                         {"issueId": "i9", "context": "est", "days": 1, "hours": 4, "minutes": 30,
+                          "description": "Planned by Agent Nestor"})
+        self.assertNotIn("spentOn", first)
+        self.assertEqual([(a["days"], a["hours"], a["minutes"]) for _, _, a in rest],
+                         [(0, 0, 30), (1, 0, 0), (5, 0, 0)])
+
+
 if __name__ == "__main__":
     unittest.main()

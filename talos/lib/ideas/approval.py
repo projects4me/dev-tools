@@ -2,7 +2,9 @@
 as the agent, assigned to the idea's owner. Each created issue is recorded on the idea right away, so approving a
 failed plan again creates only the ones still missing. No LLM involved. Each issue goes in the plan's milestone
 (Claude-v1 unless the engineer asked otherwise; the gaia MCP client creates a milestone the project doesn't
-have yet) and gets the PNGs of the screens it lists attached.
+have yet), gets the PNGs of the screens it lists attached and, once recorded, the plan's `estimateHours` logged as
+its estimate. Estimates are never retried: a failed one (and, after the first failure, the rest, without calling
+Gaia again) is listed in the idea to enter by hand, and one Talos dies before logging is lost.
 
 A plan left "creating" (Talos stopped mid-approval) is taken up again the same way on the next reconcile. One
 window is left: if Talos dies between Gaia creating an issue and the idea recording it, carrying on creates that
@@ -36,7 +38,7 @@ class Approval:
         latest = {}                                           # screen key -> id of its latest version
         for screen in data.get("screens") or []:
             latest[screen["key"]] = screen["id"]
-        unattached = []
+        unattached, unestimated, gave_up = [], [], False
         home = self._home(idea)
         try:
             for issue in plans.ordered(issues):
@@ -53,11 +55,16 @@ class Approval:
                 unattached += self._attach(made["issueNumber"], issue.get("screens") or [], latest)
                 self.client.add_issue(plan_id, issue["key"], made)
                 refs[issue["key"]] = f"{made.get('projectShortcode')}-{made['issueNumber']}"
+                # after recording it: a failed estimate is only reported, and no extra call widens the window above
+                missed, gave_up = self._estimate(made["issueNumber"], refs[issue["key"]],
+                                                 issue.get("estimateHours"), idea, gave_up)
+                unestimated += missed
         except Exception as e:
             try:
                 self.client.set_plan_status(plan_id, "failed", error=str(e))
                 self._tell(idea, plan, refs, failed=str(e))
-                self._tell_unattached(idea_id, unattached)
+                self._tell_misses(idea_id, "screens could not be attached (attach them by hand)", unattached)
+                self._tell_misses(idea_id, "estimates could not be logged (enter them by hand)", unestimated)
             except Exception as also:  # Gaia unreachable too: the plan stays "creating"; reconcile marks it failed
                 log(f"idea #{idea_id}: creating plan v{plan['version']} stopped ({e}); recording that failed "
                     f"({also})", self.agent.name)
@@ -72,7 +79,8 @@ class Approval:
         self.client.set_plan_status(plan_id, "created")
         self.client.mark_created(idea_id)
         self._tell(idea, plan, refs, linked=linked, fallbacks=fallbacks)
-        self._tell_unattached(idea_id, unattached)
+        self._tell_misses(idea_id, "screens could not be attached (attach them by hand)", unattached)
+        self._tell_misses(idea_id, "estimates could not be logged (enter them by hand)", unestimated)
         return refs
 
     def _link(self, issues, refs):
@@ -114,10 +122,23 @@ class Approval:
                 f'(idea "{html.escape(idea.get("title") or "")}", raised by {html.escape(owner)}). Evaluate it '
                 f"before implementing it: accept, adapt or decline it on this issue.</p>")
 
-    def _tell_unattached(self, idea_id, unattached):
-        if unattached:
-            self.client.post(idea_id, "system", "Some screens could not be attached (attach them by hand): "
-                             + "; ".join(unattached))
+    def _tell_misses(self, idea_id, what, missed):
+        if missed:
+            self.client.post(idea_id, "system", f"Some {what}: " + "; ".join(missed))
+
+    def _estimate(self, number, ref, hours, idea, gave_up):
+        """Log the plan's hours as the issue's Gaia estimate. Returns (what could not be logged, whether to give up
+        on the rest): after one failure Gaia is not asked again. A plan written before estimates has none to log."""
+        if not hours:
+            return [f"{ref} (the plan has no estimate)"], gave_up
+        if gave_up:
+            return [f"{hours}h on {ref} (not tried after the first failure)"], True
+        try:
+            self.tracker.log_estimate(number, hours, f"Planned by {self.agent.display_name} (idea #{idea['id']})")
+        except Exception as e:
+            log(f"estimate {hours}h on {ref}: {e}", self.agent.name)
+            return [f"{hours}h on {ref} ({e})"], True
+        return [], False
 
     def _attach(self, number, keys, latest):
         """Attach the latest PNG of each screen key to the issue; returns what could not be attached."""

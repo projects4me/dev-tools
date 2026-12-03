@@ -5,11 +5,14 @@ Nestor ends a reply with one fenced block
     ```nestor-plan
     {"summary": "...", "issues": [{"key": "api", "project": "A Gaia", "subject": "...", "description": "<p>..</p>",
       "type": "Task", "priority": "medium", "complexity": "simple", "dependsOn": [],
-      "milestone": "Claude-v1", "screens": ["grouped-list"], "estimatedFiles": 6, "sizeReason": "..."}, ...]}
+      "milestone": "Claude-v1", "screens": ["grouped-list"], "estimatedFiles": 6, "sizeReason": "...",
+      "estimateHours": 6}, ...]}
     ```
 
 `estimatedFiles` is required: the hand-written files (tests included) the issue creates or changes, 1 to 15.
 `sizeReason` (text) is required above 10: why the issue can't be split.
+`estimateHours` is required: the engineer's time from start to an opened PR, 0.5 to 40 in steps of 0.5; it
+becomes the issue's Gaia estimate on approval (approval.py).
 
 `milestone` is optional (Claude-v1 unless the engineer asked for another; one the project doesn't have is
 marked `newMilestone` and created on approval); `screens` lists keys of UI screens
@@ -35,6 +38,7 @@ EXISTING = re.compile(r"^[a-z]+-\d+$")      # an issue that already exists, e.g.
 DEFAULT_MILESTONE = "Claude-v1"
 TARGET_FILES = 10       # more than this needs a sizeReason
 MAX_FILES = 15          # more than this must be split
+MAX_HOURS = 40          # one working week; more must be split
 
 
 def internal(depends, keys):
@@ -135,6 +139,18 @@ def parse(raw, projects, milestones=None, screen_keys=()):
             errors.append(f"{where}.estimatedFiles: {files} is more than {MAX_FILES}; split the issue")
         elif files > TARGET_FILES and not reason:
             errors.append(f"{where}.sizeReason: required when estimatedFiles is more than {TARGET_FILES}")
+        hours = issue.get("estimateHours")
+        if isinstance(hours, bool) or not isinstance(hours, (int, float)):
+            errors.append(f"{where}.estimateHours: required, a number of hours of work (e.g. 0.5, 3, 12.5)")
+            hours = None
+        elif hours > MAX_HOURS:
+            errors.append(f"{where}.estimateHours: {hours} is more than {MAX_HOURS}; split the issue")
+        elif not hours >= 0.5:                  # also NaN
+            errors.append(f"{where}.estimateHours: {hours} is less than 0.5")
+        elif (hours * 2) % 1:
+            errors.append(f"{where}.estimateHours: {hours} is not in steps of 0.5 (e.g. 2.5, not 2.7)")
+        else:
+            hours = int(hours) if hours == int(hours) else float(hours)
         screens = issue.get("screens") or []
         if not isinstance(screens, list) or not all(isinstance(k, str) for k in screens):
             errors.append(f"{where}.screens: a list of screen keys")
@@ -146,6 +162,7 @@ def parse(raw, projects, milestones=None, screen_keys=()):
                     "description": description, "type": type_, "priority": priority,
                     "complexity": complexity, "dependsOn": depends, "milestone": milestone,
                     "newMilestone": new_milestone, "estimatedFiles": files, "sizeReason": reason,
+                    "estimateHours": hours,
                     "screens": list(dict.fromkeys(screens))})
     for issue in out:
         for d in issue["dependsOn"]:
