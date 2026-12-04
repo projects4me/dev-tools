@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -333,26 +334,54 @@ PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed
 PYTEST_FINAL = re.compile(r"^=*\s*((?:\d+ \w+,? ?)+|no tests ran) in [\d.]+s")
 
 
-def _pytest_result(out, log, code):
+def _pytest_result(out, log, code, name="pytest"):
     """SuiteResult from `pytest -q -rfE` output: the counts of its final line and the FAILED/ERROR lines of its short
     test summary (one per failure or error, so a test failing and then erroring in teardown is named twice, as it is
     counted). Skipped tests are neither run nor failed (the Clio collab simulation skips without COLLAB_SIM_DIR)."""
     final = next((l.strip().strip("= ") for l in reversed(out.splitlines()) if PYTEST_FINAL.match(l.strip())), None)
     if final is None:
-        return SuiteResult("pytest", "no summary (see log)", [], log, code)
+        return SuiteResult(name, f"{name}: no summary (see log)" if name != "pytest" else "no summary (see log)", [], log,
+                           code)
     counts = {k.rstrip("s") if k.startswith(("error", "warning")) else k: int(n)
               for n, k in PYTEST_COUNT.findall(final)}
     failed = counts.get("failed", 0) + counts.get("error", 0)
     ran = failed + sum(counts.get(k, 0) for k in ("passed", "xfailed", "xpassed"))
     _, marker, short = out.rpartition("short test summary info")
     failures = re.findall(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$", short, flags=re.M) if marker else []
-    return SuiteResult("pytest", f"pytest: {final}", failures, log, code, failed, ran)
+    return SuiteResult(name, f"{name}: {final}" if name != "pytest" else f"pytest: {final}", failures, log, code,
+                       failed, ran)
 
 
 def ares(src):
     """ares: the pytest suite in its own container (`p4m test pytest`)."""
     code, out, log = _run_logged(f"ares-pytest{_tag(src)}", _p4m("test", "pytest", "--src", str(src)))
     return _pytest_result(out, log, code)
+
+
+def _compose_down(base, src):
+    """Tear a compose project down with its volumes; never reads stdin and never hangs the run."""
+    try:
+        subprocess.run(base + ["down", "-v"], cwd=src, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=120)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def mnemosyne(src):
+    """mnemosyne: the repo's docker-compose.test.yml under a project name unique to this run (parallel Talos
+    workspaces never share containers); the tests service's exit code is the result; always torn down with -v."""
+    compose = Path(src) / "docker-compose.test.yml"
+    if not compose.is_file():
+        return SuiteResult("mnemosyne", f"mnemosyne: no docker-compose.test.yml in {src}: nothing to run", [],
+                           STATE_DIR, 1)
+    base = ["docker", "compose", "-p", f"mnemosyne-test-{uuid.uuid4().hex[:10]}", "-f", str(compose)]
+    try:
+        code, out, log = _run_logged(f"mnemosyne{_tag(src)}",
+                                     base + ["up", "--build", "--abort-on-container-exit",
+                                             "--exit-code-from", "tests"], cwd=src)
+    finally:
+        _compose_down(base, src)
+    return _pytest_result(out, log, code, "mnemosyne")
 
 
 def devtools(src):
@@ -384,6 +413,7 @@ SUITES = {
     "hermes": ["hermes"],
     "ares": ["pytest"],
     "deltos": ["deltos"],
+    "mnemosyne": ["mnemosyne"],
     "dev-tools": ["unittest"],
 }
 
@@ -397,6 +427,7 @@ def run_suite(repo, suite, src, targets=None, slot=None):
             "ember": lambda: ember(src, targets.get("ember")),
             "hermes": lambda: hermes(src),
             "deltos": lambda: deltos(src),
+            "mnemosyne": lambda: mnemosyne(src),
             "pytest": lambda: ares(src),
             "unittest": lambda: devtools(src)}[suite]()
 

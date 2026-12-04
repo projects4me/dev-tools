@@ -33,7 +33,7 @@ from .common import (AiError, PROJECT_FOR_REPO, REPOS, STATE_DIR, announce_check
                      require_matching_workspace, say, tracker_call)
 
 SHORTCODE = {"A Gaia": "agaia", "A Prometheus": "aprom", "A Hermes": "ah", "A Ares": "aa", "A Dev Tool": "adt",
-             "A Deltos": "ad"}
+             "A Deltos": "ad", "A Mnemosyne": "am"}
 REQUIRED = ("title", "files", "what", "why")
 
 
