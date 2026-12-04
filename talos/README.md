@@ -386,7 +386,7 @@ their events), and an env file with its `GAIA_*` credentials.
 |---|---|
 | `name`, `displayName`, `role`, `enabled` | identity; disabled agents are skipped by `run` |
 | `gaiaEnv` | env file with the agent's `GAIA_*` credentials, relative to `dev-tools/` |
-| `projects` | project name → repo folder (the `{repo}` placeholder). Odysseus: A Gaia, A Prometheus, A Hermes, A Ares, A Deltos and A Dev Tool. Talos runs from the runtime copy, so a merged dev-tools PR takes effect after `p4m runtime update` and a restart of `talos run` |
+| `projects` | project name → repo folder (the `{repo}` placeholder). Odysseus: A Gaia, A Prometheus, A Hermes, A Ares, A Deltos, A Mnemosyne and A Dev Tool. Talos runs from the runtime copy, so a merged dev-tools PR takes effect after `p4m runtime update` and a restart of `talos run` |
 | `milestones` | only work issues in these (empty = any; Odysseus: any, so an issue from any milestone assigned to it is worked. Issues the agents *create* still go in Claude-v1 by default) |
 | `acceptAssignmentsFrom`, `handoffTo` | Gaia user ids that may hand it work / that get questions and failures |
 | `dispatch` | `status` (default): work assigned issues by their status (`actions`); `workflow`: run the Run agent steps Gaia's workflows send (see [Workflow steps](#workflow-steps-dispatch-workflow)) |
