@@ -288,6 +288,118 @@ class BindTestContainer:
                                    f"(`docker logs {name}`)")
 
 
+# --- ares pytest -------------------------------------------------------------------------------
+# ares-dev mounts only app/ and its image has no pytest, so an Ares checkout's suite runs in a throwaway container of
+# its own on an image that is ares-dev's plus requirements-dev.txt.
+
+ARES_BASE = "ares-dev"
+ARES_SRC = "/code"
+ARES_IMAGE = "p4m-test-ares"                     # tag: hash of ares-dev's image id and the requirements files
+ARES_RESOURCE = "p4m.test.ares"                  # label on those images, for pruning
+ARES_BASE_LABEL = "p4m.test.ares.base"           # the ares-dev image id a test image was built from
+ARES_REQUIREMENTS = ("requirements.txt", "requirements-dev.txt")
+
+
+class AresTestImage:
+    """The test image for an Ares checkout: ares-dev's image plus requirements-dev.txt, keyed by ares-dev's image id
+    and the requirements content, so it is built once and shared by every checkout (a pip install per run would
+    download each time)."""
+
+    def __init__(self, checkout, base=ARES_BASE):
+        self.checkout = Path(checkout).resolve()
+        self.base = base
+
+    def requirements(self):
+        """[(name, bytes)] of the checkout's requirements files; TestEnvError without requirements-dev.txt."""
+        if not (self.checkout / ARES_REQUIREMENTS[1]).is_file():
+            raise TestEnvError(f"{self.checkout} has no {ARES_REQUIREMENTS[1]}")
+        return [(n, (self.checkout / n).read_bytes()) for n in ARES_REQUIREMENTS if (self.checkout / n).is_file()]
+
+    def base_image(self):
+        """(name, id) of ares-dev's image: the name it was started from, and the id that name has now."""
+        shared = inspect(self.base)
+        if not shared:
+            raise TestEnvError(f"{self.base} does not exist - `p4m up ares` first (its image is reused)")
+        name = shared["Config"]["Image"]
+        r = _docker("image", "inspect", "--format", "{{.Id}}", name, check=False)
+        if r.returncode != 0 or not r.stdout.strip():
+            raise TestEnvError(f"image {name} of {self.base} is gone - `p4m up ares` first")
+        return name, r.stdout.strip()
+
+    @staticmethod
+    def tag(base_id, requirements):
+        return f"{ARES_IMAGE}:{_content_hash(base_id, *(x for pair in requirements for x in pair))}"
+
+    @staticmethod
+    def build(base_name, base_id, tag, requirements):
+        """Build `tag` FROM `base_name` (BuildKit can't build from a bare id) with requirements-dev.txt installed,
+        unless it exists. True if built."""
+        if image_exists(tag):
+            return False
+        with tempfile.TemporaryDirectory(prefix="p4m-test-ares-") as context:
+            for name, data in requirements:
+                (Path(context) / name).write_bytes(data)
+            (Path(context) / "Dockerfile").write_text(
+                f"FROM {base_name}\nCOPY requirements*.txt /tmp/p4m-req/\n"
+                f"RUN pip install --no-cache-dir --progress-bar off --retries 10 -r /tmp/p4m-req/{ARES_REQUIREMENTS[1]}\n",
+                encoding="utf-8")
+            _docker("build", "-t", tag, "--label", f"{ARES_RESOURCE}=image", "--label", f"{ARES_BASE_LABEL}={base_id}",
+                    context)
+        return True
+
+
+def prune_ares(base_id):
+    """Remove the Ares test images built from an ares-dev image other than `base_id` that no container uses (images
+    of the current one stay, so parallel runs with different requirements never remove each other's). Returns their
+    tags."""
+    out = _docker("image", "ls", "--filter", f"label={ARES_RESOURCE}=image", "--format",
+                  f'{{{{.Repository}}}}:{{{{.Tag}}}}\t{{{{.Label "{ARES_BASE_LABEL}"}}}}').stdout
+    removed = []
+    for line in out.splitlines():
+        tag, _, built_from = line.partition("\t")
+        if built_from != base_id and "<none>" not in tag and not _in_use("image", tag):
+            if _docker("image", "rm", tag, check=False).returncode == 0:
+                removed.append(tag)
+    return removed
+
+
+class AresSuite:
+    """One run of an Ares checkout's pytest suite: its test image (built if missing, then the stale ones pruned) and
+    a throwaway container on it. The container gets no network and none of ares-dev's environment (the Anthropic
+    key, the Gaia client secret), so the unit tests reach no live service; it writes no cache into the checkout, and
+    is labelled with the checkout so `p4m test clean` finds a run whose client was killed. The output is quiet with a
+    FAILED/ERROR line per failure in its short summary, which ai's `_pytest_result` parses."""
+
+    def __init__(self, checkout, image=None):
+        self.checkout = Path(checkout).resolve()
+        self.image = image or AresTestImage(self.checkout)
+
+    def prepare(self):
+        """(tag, notes): the test image, built if missing; a build prunes the images of older ares-dev images."""
+        requirements = self.image.requirements()
+        name, base_id = self.image.base_image()
+        tag = self.image.tag(base_id, requirements)
+        with preparing(tag):
+            if not self.image.build(name, base_id, tag, requirements):
+                return tag, []
+        removed = prune_ares(base_id)
+        return tag, [f"built {tag} ({name} + {ARES_REQUIREMENTS[1]})"] + (
+            [f"removed unused {', '.join(removed)}"] if removed else [])
+
+    def command(self, tag):
+        return ["docker", "run", "--rm", "--label", f"{LABEL}={norm(self.checkout)}", "--network", "none",
+                "-v", f"{self.checkout.as_posix()}:{ARES_SRC}", "-w", ARES_SRC,
+                "-e", f"PYTHONPATH={ARES_SRC}", "-e", "PYTHONDONTWRITEBYTECODE=1",
+                tag, "python", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider"]
+
+    def run(self, say=print):
+        """Prepare the image and run the suite, its output going to ours; the pytest exit code."""
+        tag, notes = self.prepare()
+        for note in notes:
+            say(note)
+        return subprocess.run(self.command(tag), stdin=subprocess.DEVNULL).returncode
+
+
 # --- copied-source containers (gaia, prometheus) -------------------------------------------------
 
 def _ls_files(checkout, *flags):

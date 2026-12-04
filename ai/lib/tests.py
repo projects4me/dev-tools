@@ -329,6 +329,32 @@ def deltos(src):
     return _node_test_result("deltos", out, log, code)
 
 
+PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b")
+PYTEST_FINAL = re.compile(r"^=*\s*((?:\d+ \w+,? ?)+|no tests ran) in [\d.]+s")
+
+
+def _pytest_result(out, log, code):
+    """SuiteResult from `pytest -q -rfE` output: the counts of its final line and the FAILED/ERROR lines of its short
+    test summary (one per failure or error, so a test failing and then erroring in teardown is named twice, as it is
+    counted). Skipped tests are neither run nor failed (the Clio collab simulation skips without COLLAB_SIM_DIR)."""
+    final = next((l.strip().strip("= ") for l in reversed(out.splitlines()) if PYTEST_FINAL.match(l.strip())), None)
+    if final is None:
+        return SuiteResult("pytest", "no summary (see log)", [], log, code)
+    counts = {k.rstrip("s") if k.startswith(("error", "warning")) else k: int(n)
+              for n, k in PYTEST_COUNT.findall(final)}
+    failed = counts.get("failed", 0) + counts.get("error", 0)
+    ran = failed + sum(counts.get(k, 0) for k in ("passed", "xfailed", "xpassed"))
+    _, marker, short = out.rpartition("short test summary info")
+    failures = re.findall(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$", short, flags=re.M) if marker else []
+    return SuiteResult("pytest", f"pytest: {final}", failures, log, code, failed, ran)
+
+
+def ares(src):
+    """ares: the pytest suite in its own container (`p4m test pytest`)."""
+    code, out, log = _run_logged(f"ares-pytest{_tag(src)}", _p4m("test", "pytest", "--src", str(src)))
+    return _pytest_result(out, log, code)
+
+
 def devtools(src):
     lines, failures, code, ran_total = [], [], 0, 0
     for name, folder in (("talos", "talos/tests"), ("ai", "ai/tests"), ("installer", "installer/tests"),
@@ -356,6 +382,7 @@ SUITES = {
     "gaia": ["api", "phpunit"],
     "prometheus": ["lint", "ember"],
     "hermes": ["hermes"],
+    "ares": ["pytest"],
     "deltos": ["deltos"],
     "dev-tools": ["unittest"],
 }
@@ -370,6 +397,7 @@ def run_suite(repo, suite, src, targets=None, slot=None):
             "ember": lambda: ember(src, targets.get("ember")),
             "hermes": lambda: hermes(src),
             "deltos": lambda: deltos(src),
+            "pytest": lambda: ares(src),
             "unittest": lambda: devtools(src)}[suite]()
 
 
@@ -506,10 +534,6 @@ def cmd_test(args):
         return cmd_explain(args)
     if args.case:
         return cmd_case(args)
-    if repo == "ares":
-        say("ares has no test suite yet (see ares/CLAUDE.md): ship with `ai ship ares <issue> <spec> --no-tests "
-            "\"<how you checked it>\"`")
-        return 2
     if repo not in SUITES:
         say(f"no test recipe for {repo}")
         return 2

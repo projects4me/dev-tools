@@ -1871,6 +1871,11 @@ def cmd_test(args) -> None:
         with inuse.using(TEST_STATE_DIR, name):
             rc = run(["docker", "exec", name, "npm", "test"], check=False).returncode
         sys.exit(rc)
+    if t == "pytest":
+        try:
+            sys.exit(testenv.AresSuite(_test_checkout(args, "ares")).run(say=info))
+        except testenv.TestEnvError as e:
+            raise P4MError(str(e))
 
 
 def cmd_setup(args) -> None:
@@ -2285,6 +2290,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "and scripts/style-guards.json back")
     t.set_defaults(filter=None)
     t = tsub.add_parser("hermes", help="hermes node --test"); t.add_argument("--src", help=src_help)
+    t = tsub.add_parser("pytest", help="ares pytest suite (throwaway container on ares-dev's image + requirements-dev, "
+                                       "checkout mounted, no network, no ares-dev secrets)")
+    t.add_argument("--src", help="checkout to test (default: the run workspace's (P4M_WORKSPACE) or the "
+                                 "workspace's ares)")
     t = tsub.add_parser("slots", help="gaia test slots: setup (build the checkout's template if missing, reset the slots), "
                                       "status, reset [K ...]")
     t.add_argument("action", choices=["setup", "status", "reset"])
