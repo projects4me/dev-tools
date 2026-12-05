@@ -84,10 +84,33 @@ dependency change, run `p4m down collab` then `p4m up collab --build`: a plain r
 volume.
 
 Clio (Docs Ask/Review) runs in ares. p4m gives ares `COLLAB_URL`, `GAIA_URL`, `HERMES_URL` and `MNEMOSYNE_URL` on
-the docker network; ares also needs its own Gaia sign-in, which you create once:
+the docker network. The Gaia side is one command, run with the stack up:
 
-1. In the local app, create a Serviceclient of kind `ares`.
-2. Put its id and secret in `p4m.env` as `GAIA_CLIENT_ID` and `GAIA_CLIENT_SECRET`, then `p4m up ares`.
+    p4m clio setup --project <shortcode>
+
+It signs in to local Gaia as an admin (it asks for the email unless `--email` is given, and always for the password,
+which it never stores) with the app's own OAuth client from `prometheus/config/environment.js`, and through Gaia's
+API:
+
+1. Ares' own service client (kind `ares`): keeps the one in `p4m.env` when Gaia knows it as an active `ares` client,
+   else enrolls a new one with an admin enrollment token, writes `GAIA_CLIENT_ID` and `GAIA_CLIENT_SECRET` to
+   `p4m.env` (never printed) and recreates ares. An old client it replaces (e.g. a `runtime`-kind workaround) is
+   listed for you to disable in Settings → Services.
+2. The Clio agent in the project's workspace (email `clio.<workspace id prefix>@<P4M_DOMAIN>`), bound to that ares
+   client (`runtimeId`), with delegation scopes `doc.get docassist.get docassist.update user.get`.
+3. Clio's membership of the project (Doc and Docassist are members-only).
+4. The project's AI settings: on, provider `anthropic`, Clio acting; a new row gets local limits (60 requests an
+   hour per user, 300 per project, budgets 5 and 50 USD).
+
+It reuses what exists and changes only what differs, so it is safe to re-run. It grants no permission: Gaia resolves
+permissions permissively, so Clio's user needs no role, and its delegated token's scopes are what narrow it. Without
+`--project` it does step 1 only. It ends with what is still missing and exits 1 while anything is:
+
+- `ANTHROPIC_API_KEY` empty in `p4m.env`.
+- The ares client's `agent.delegate` and `agent.get` scopes (rbac D-080): Gaia's API can't add scopes to a client
+  and the `ares` kind's defaults don't include them, so add them to `serviceclients.scopes` (a JSON list) of the
+  record it names by hand, in `p4m db psql`, then `p4m restart ares`.
+- Clio's user not active, or the old client to disable.
 
 Ares' model and limit settings go in `p4m.env` too: `ARES_DEFAULT_MODEL`, `ARES_DEFAULT_MAX_TOKENS`,
 `ARES_DOCS_{ASK,COMPLETE,REVIEW}_{MODEL,MAX_TOKENS}`, `CLIO_MODEL`, `CLIO_MAX_TOKENS`, `CLIO_MODEL_PRICES`,
@@ -165,6 +188,7 @@ recently used. A slot takes its lock, then the templates' lock. A slot serves an
 that last held another is copied in from scratch. `ai test gaia --slot K` runs the gaia suites in slot K.
 `phpunit --slot K` needs the slot's database (`p4m test slots setup K`). `p4m test slots status` lists the
 templates with their keys.
+| `p4m clio setup [--project CODE] [--email E]` | Local Clio through Gaia's API as the admin: Ares' client, the Clio agent, its membership and AI on for the project (see Docs collab and Clio) |
 | `p4m repos status` / `sync` / `fix-eol` | Git state; clone + checkout + pull; CRLF→LF for shell scripts |
 | `p4m doctor` | Check tools, WSL, Docker, ports 80/443/5432, hosts file, CA trust, repos |
 | `p4m watch start\|stop\|status` | File sync of the prometheus source into its container (started by `p4m up`) |
@@ -241,7 +265,7 @@ the page works through the proxy.
 |---|---|---|
 | `P4M_DOMAIN` | local-projects4.me | Base domain for every URL. After changing it, run `p4m hosts` then `p4m up` |
 | `ANTHROPIC_API_KEY` | empty | ares AI calls |
-| `GAIA_CLIENT_ID`, `GAIA_CLIENT_SECRET` | empty | Ares' Serviceclient (kind `ares`), for Clio and search sync; see Docs collab and Clio |
+| `GAIA_CLIENT_ID`, `GAIA_CLIENT_SECRET` | empty | Ares' Serviceclient (kind `ares`), for Clio and search sync; written by `p4m clio setup` |
 | `COLLAB_SECRET` | generated | Shared by gaia-dev and collab; recreate both after changing it (`p4m up gaia collab`) |
 | `SETTINGS_ENCRYPTION_KEY` | generated | Encrypts Gaia's secure settings (e.g. the SMTP password). A random key per machine, added on first use; never commit it, and don't change it (settings saved with it become unreadable). Recreate gaia after it's added: `p4m up gaia` |
 | `GAIA_XDEBUG_PORT` | 9003 | Xdebug client port (repo uses 9000 = hermes) |

@@ -113,7 +113,7 @@ class AresClientWarningTest(unittest.TestCase):
         msg = p4m.ares_client_warning(["GAIA_CLIENT_ID", "GAIA_CLIENT_SECRET"])
         self.assertIn("GAIA_CLIENT_ID and GAIA_CLIENT_SECRET", msg)
         self.assertIn("Clio", msg)
-        self.assertIn("Serviceclient of kind 'ares'", msg)
+        self.assertIn("p4m clio setup", msg)
 
     def test_one_warning_per_missing_ares_setting(self):
         warnings = p4m.ares_setting_warnings({})
