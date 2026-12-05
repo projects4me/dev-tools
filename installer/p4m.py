@@ -20,6 +20,7 @@ https://app.<P4M_DOMAIN>, https://api.<P4M_DOMAIN>, https://hermes.<P4M_DOMAIN>,
     p4m db ...            migrate | prepare-test | reset | psql | dump
     p4m test ...          api | phpunit | hermes
     p4m repos ...         status | sync | fix-eol
+    p4m clio setup        Ares' Gaia client, the Clio agent and AI on for a project
     p4m open [svc]        open service URLs in the browser
 
     p4m diag [svc]        write a diagnostics report to dev-tools/logs/
@@ -36,6 +37,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import getpass
 import json
 import os
 import platform
@@ -187,7 +189,7 @@ ANTHROPIC_API_KEY=
 # Example: CLIO_MODEL=claude-sonnet-4-5   Then run `p4m up ares` to recreate the container.
 
 # Ares' own Gaia sign-in, needed for Clio (Docs Ask/Review) and search sync; without it ares logs
-# "Clio is off". Create it once in the local app: a Serviceclient of kind "ares", then copy its id and secret here.
+# "Clio is off". `p4m clio setup` enrolls one (kind "ares") and writes its id and secret here.
 GAIA_CLIENT_ID=
 GAIA_CLIENT_SECRET=
 
@@ -266,7 +268,7 @@ def missing_ares_client(cfg: dict[str, str]) -> list[str]:
 
 def ares_client_warning(missing: list[str]) -> str:
     return (f"{' and '.join(missing)} empty in p4m.env - ares runs with Clio (Docs Ask/Review) and search sync off;"
-            " create a Serviceclient of kind 'ares' in the app and set them")
+            " run `p4m clio setup` to enroll one")
 
 
 def ares_setting_warnings(cfg: dict[str, str]) -> list[str]:
@@ -2151,6 +2153,82 @@ def cmd_mcp(args) -> int:
     return 0 if mcp_register.register_mcp(configure.TOOLS_DIR, configure.GAIA_ENV) else 1
 
 
+APP_CLIENT = re.compile(r"clientId:\s*'([^']+)',\s*clientSecret:\s*'([^']+)'")
+
+
+def app_client(environment_js: Path) -> tuple[str, str]:
+    """The app's own OAuth client (public: it ships in Prometheus' bundle), which a user signs in with."""
+    try:
+        found = APP_CLIENT.search(environment_js.read_text(encoding="utf-8"))
+    except OSError:
+        found = None
+    if not found:
+        raise P4MError(f"no api clientId/clientSecret in {environment_js}; is prometheus checked out?")
+    return found.group(1), found.group(2)
+
+
+def with_env_values(text: str, values: dict[str, str]) -> str:
+    """p4m.env text with each NAME=value line replaced, or appended when the name is missing."""
+    for name, value in values.items():
+        line = f"{name}={value}"
+        text, count = re.subn(rf"^[ \t]*{re.escape(name)}[ \t]*=.*$", lambda _: line, text, count=1, flags=re.M)
+        if not count:
+            text = text.rstrip("\n") + "\n" + line + "\n"
+    return text
+
+
+def save_ares_credentials(client_id: str, client_secret: str) -> None:
+    text = ENV_FILE.read_text(encoding="utf-8") if ENV_FILE.exists() else ""
+    ENV_FILE.write_text(with_env_values(text, {"GAIA_CLIENT_ID": client_id, "GAIA_CLIENT_SECRET": client_secret}),
+                        encoding="utf-8")
+
+
+def local_gaia(server, email: str = "", password: str = "", client: tuple[str, str] = ("", "")):
+    """A gaia-mcp `Gaia` on the local gaia-dev (anonymous unless a user and the app client are given)."""
+    g = server.Gaia()
+    g.base, g.ssl, g.token_file = svc_url(SVC["gaia"]), _ssl_ctx(), None
+    g.email, g.password = email, password
+    g.client_id, g.client_secret = client
+    return g
+
+
+def cmd_clio(args) -> int:
+    """Set up local Clio through Gaia's API as the local admin (see clio_setup.py)."""
+    sys.path.insert(0, str(INSTALLER_DIR))
+    sys.path.insert(0, str(TOOLS_DIR / "gaia-mcp"))
+    import clio_setup  # noqa: E402  (dev-tools/installer/clio_setup.py)
+    import server  # noqa: E402  (dev-tools/gaia-mcp/server.py)
+    import service_client  # noqa: E402  (dev-tools/gaia-mcp/service_client.py)
+    client = app_client(ROOT / "prometheus" / "config" / "environment.js")
+    email = args.email or input("Local Gaia admin email: ").strip()
+    admin = local_gaia(server, email, getpass.getpass(f"Password for {email}: "), client)
+
+    def enroll(token):
+        enrollment = service_client.Enrollment(local_gaia(server))
+        return enrollment.wait(enrollment.request(clio_setup.ARES_CLIENT_NAME, clio_setup.ARES_KIND, token))
+
+    setup = clio_setup.ClioSetup(admin, enroll, save_ares_credentials, domain())
+    failure = None
+    try:
+        setup.run(settings(), args.project)
+    except (server.GaiaError, clio_setup.SetupError) as e:
+        failure = e
+    report = setup.report
+    for line in report.done:
+        ok(line)
+    if report.credentials_changed:
+        info("Recreating ares with its new Gaia client")
+        compose("ares", "up", "-d", SVC["ares"].compose)
+    if failure:
+        raise P4MError(f"clio setup stopped: {failure}")
+    for line in report.missing:
+        warn(line)
+    if report.missing:
+        return 1
+    ok(f"Clio is set up for {args.project}: open a doc there and use Ask or Review")
+    return 0
+
+
 def ensure_runtime() -> None:
     """Create the runtime copy of dev-tools if it is missing; a failure is a warning (the tools still run from the
     checkout), with the command to retry."""
@@ -2418,6 +2496,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("mcp", help="register the gaia and mnemosyne MCP servers with Claude Code (idempotent)")
     s.add_argument("action", choices=["register"]); s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("clio", help="set up local Clio through Gaia's API as the local admin (re-runnable)")
+    s.add_argument("action", choices=["setup"])
+    s.add_argument("--project", help="shortcode of the project to turn AI on for, with Clio acting")
+    s.add_argument("--email", help="the local admin's email (asked for when not given; the password always is)")
+    s.set_defaults(fn=cmd_clio)
 
     s = sub.add_parser("runtime", help="the runtime copy of dev-tools Talos and the agents run from: "
                                        "setup|update|status")
