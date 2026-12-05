@@ -26,6 +26,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import mcp_register
+
 INSTALLER_DIR = Path(__file__).resolve().parent
 ROOT = INSTALLER_DIR.parent.parent              # <workspace> (Pr4M)
 # The settings live in the dev-tools checkout, also when this runs from the runtime copy (`p4m runtime`).
@@ -397,21 +399,6 @@ def setup_agamemnon(a, user_id):
     _ok(f"Odysseus accepts assignments from Agamemnon ({ag_id})")
 
 
-def find_claude():
-    """The Claude Code CLI: on PATH, else the newest copy inside the VS Code extension (which doesn't add it to PATH)."""
-    found = shutil.which("claude")
-    if found:
-        return found
-    exe = "claude.exe" if os.name == "nt" else "claude"
-    candidates = list((Path.home() / ".vscode" / "extensions").glob(f"anthropic.claude-code-*/resources/native-binary/{exe}"))
-
-    def version(path):  # .../anthropic.claude-code-2.1.300-win32-x64/resources/native-binary/claude.exe
-        parts = path.parents[2].name.split("-")
-        return tuple(int(x) for x in parts[2].split(".") if x.isdigit()) if len(parts) > 2 else ()
-
-    return str(max(candidates, key=version)) if candidates else None
-
-
 def find_bash():
     """bash for the odysseus wrapper. On Windows that's Git Bash: System32\\bash.exe is WSL, often without a distro."""
     if os.name != "nt":
@@ -423,31 +410,6 @@ def find_bash():
         candidates += [git_root / "bin" / "bash.exe", git_root / "usr" / "bin" / "bash.exe"]
     candidates.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
     return next((str(c) for c in candidates if c.exists()), None)
-
-
-def register_mcp():
-    """Register (or re-point) the gaia MCP server at this workspace's copy. A registration left over from another
-    folder is replaced, since it would serve that folder's settings."""
-    server = TOOLS_DIR / "gaia-mcp" / "server.py"
-    claude = find_claude()
-    cmd = ["mcp", "add", "--scope", "user", "gaia", "--", sys.executable, str(server)]
-    if not claude:
-        _warn("Claude Code CLI not found (not on PATH, no VS Code extension); register the gaia MCP server yourself:\n"
-              "        claude " + " ".join(cmd))
-        return
-    current = subprocess.run([claude, "mcp", "get", "gaia"], capture_output=True, text=True)
-    if current.returncode == 0:
-        if str(server).lower() in current.stdout.lower().replace("/", "\\" if os.name == "nt" else "/"):
-            _ok("gaia MCP server already registered for this workspace")
-            return
-        subprocess.run([claude, "mcp", "remove", "gaia", "-s", "user"], capture_output=True)
-        _ok("removed the gaia MCP registration that pointed at another folder")
-    r = subprocess.run([claude, *cmd], capture_output=True, text=True)
-    if r.returncode == 0:
-        _ok("gaia MCP server registered with Claude Code (restart Claude Code to load it)")
-    else:
-        _warn(f"could not register the gaia MCP server: {(r.stderr or r.stdout).strip()[:200]}\n"
-              f"        run: \"{claude}\" " + " ".join(cmd))
 
 
 def install_talos_deps():
@@ -502,7 +464,7 @@ def main(argv=None):
     user_id = resolve_engineer(a, previous, answers)
     write_engineer_settings(a, user_id)
     setup_agamemnon(a, user_id)
-    register_mcp()
+    mcp_register.register_mcp(TOOLS_DIR, GAIA_ENV)
     install_talos_deps()
     write_json(ANSWERS, {k: v for k, v in a.items()
                          if k not in ("agentClientSecret", "ghToken", "sshKey", "agamemnonClientSecret",
