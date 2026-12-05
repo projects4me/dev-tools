@@ -88,14 +88,20 @@ REPOS: dict[str, tuple[str, str | None]] = {
     "hermes": ("dev", "docker-compose.yml"),
     "prometheus": ("dev", "docker-compose.yaml"),
     "ares": ("dev", "docker-compose.yml"),
+    "mnemosyne": ("main", "docker-compose.yml"),
     "docker-images": ("master", None),
     "dev-tools": ("main", None),
 }
 
 # Start order matters: proxy (CA) first, then postgres/gaia, frontend last.
-STACK_ORDER = [PROXY, "gaia", "hermes", "ares", "prometheus"]
+STACK_ORDER = [PROXY, "gaia", "mnemosyne", "hermes", "ares", "prometheus"]
+
+# Repos the stack runs without when they are not checked out: `p4m up` skips them with a note.
+OPTIONAL_REPOS = {"mnemosyne"}
 
 ARES_INTERNAL_URL = "http://ares-dev:8000"   # ares as seen from other containers on the docker network
+GAIA_INTERNAL_URL = "http://gaia-dev:80"     # gaia as seen from other containers on the docker network
+MNEMOSYNE_KEY_ID = "local-1"
 PG_CONTAINER = "postgres-dev"
 PG_USER = "nouman"
 PG_DB = "pr4m"
@@ -127,6 +133,10 @@ SERVICES: list[Service] = [
             "/socket.io/?EIO=4&transport=polling", desc="Socket.IO realtime server"),
     Service("ares", "ares", "ares", "ares-dev", "core", "ares", "ares-dev:8000", "/docs",
             shell="bash", desc="FastAPI AI service"),
+    Service("mnemosyne", "mnemosyne", "mnemosyne", "mnemosyne-dev", "core", "mnemosyne",
+            "mnemosyne-dev:8000", "/health", shell="bash", desc="Mnemosyne workspace knowledge service"),
+    Service("mnemosyne-db", "mnemosyne", "mnemosyne-db", "mnemosyne-db", "core",
+            desc="Mnemosyne's own PostgreSQL (no proxy route)"),
     Service("prometheus", "prometheus", "prometheus", "prometheus-dev", "core", "app",
             "prometheus-dev:4200", shell="bash", desc="Ember frontend"),
     Service("gaia-test", "gaia", "gaia-test", "gaia-test", "test", "api-test", "gaia-test:80",
@@ -160,6 +170,12 @@ GAIA_XDEBUG_MODE=debug,develop
 # File watching through Docker Desktop bind mounts does not deliver change events
 # from Windows. "auto" enables polling watchers on Windows only. true|false|auto
 FILE_WATCH_POLLING=auto
+
+# Mnemosyne (https://mnemosyne.<domain>). `p4m up mnemosyne` generates a credential key into this file
+# when MNEMOSYNE_CREDENTIAL_KEYS is missing (never printed; don't change it, stored credentials need it).
+#   MNEMOSYNE_CREDENTIAL_KEYS=<key id>:<key>[,<key id>:<key>...]   MNEMOSYNE_CREDENTIAL_KEY_ID=<id used to encrypt>
+# Optional: MNEMOSYNE_GAIA_ENROLLMENT_TOKEN. Without it (or without the am-enroll change merged in Mnemosyne)
+# the service runs but stays unenrolled with Gaia.
 
 # Which services `p4m up` starts with no arguments: all | core
 DEFAULT_SERVICES=all
@@ -200,10 +216,38 @@ def url_env() -> dict[str, dict[str, str]]:
         # ares-dev on the docker network, not the proxy URL: the container needs no CA or DNS entry
         "gaia-test-ares": {"FRONTEND_HOST": f"app.{D}", "HERMES_URL": f"https://hermes-test.{D}",
                            "LLM_SERVICE_URL": ARES_INTERNAL_URL},
+        # gaia-dev on the docker network, like ARES_INTERNAL_URL
+        "mnemosyne": {"MNEMOSYNE_GAIA_URL": GAIA_INTERNAL_URL},
         "hermes": {"GAIA_URL": f"https://api.{D}", "CORS_ORIGIN": f"https://app.{D}"},
         "hermes-test": {"GAIA_URL": f"https://api-test.{D}", "CORS_ORIGIN": f"https://app.{D}"},
         "prometheus": {"API_HOST_DEV": f"https://api.{D}", "HERMES_URL_DEV": f"https://hermes.{D}"},
     }
+
+
+def mnemosyne_env() -> dict[str, str]:
+    """The Mnemosyne settings p4m.env supplies, as `${VAR}` references so no secret lands in the override file."""
+    names = ["MNEMOSYNE_CREDENTIAL_KEYS", "MNEMOSYNE_CREDENTIAL_KEY_ID", "MNEMOSYNE_GAIA_ENROLLMENT_TOKEN"]
+    return {n: "${%s:-}" % n for n in names}
+
+
+def mnemosyne_key_entry() -> str:
+    """New credential key settings for Mnemosyne's encrypted repository credentials (32 random bytes, urlsafe base64)."""
+    key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+    return ("\n# Encrypts the repository credentials Mnemosyne stores. Generated for this machine: never commit it\n"
+            "# or share it, and don't change it - stored credentials can't be read with another key.\n"
+            f"MNEMOSYNE_CREDENTIAL_KEY_ID={MNEMOSYNE_KEY_ID}\n"
+            f"MNEMOSYNE_CREDENTIAL_KEYS={MNEMOSYNE_KEY_ID}:{key}\n")
+
+
+def ensure_mnemosyne_key() -> bool:
+    """Add a credential key to p4m.env when MNEMOSYNE_CREDENTIAL_KEYS is missing or empty. True when one was added."""
+    if settings().get("MNEMOSYNE_CREDENTIAL_KEYS"):
+        return False
+    text = ENV_FILE.read_text(encoding="utf-8") if ENV_FILE.exists() else ""
+    # an empty or half-set pair is replaced, so the id and the key list always match
+    text = re.sub(r"^\s*MNEMOSYNE_CREDENTIAL_KEY(S|_ID)\s*=.*\n?", "", text, flags=re.M)
+    ENV_FILE.write_text(text.rstrip("\n") + "\n" + mnemosyne_key_entry(), encoding="utf-8")
+    return True
 
 
 def _env_yaml(service: str, extra: dict[str, str] | None = None) -> str:
@@ -557,6 +601,12 @@ services:
     ports: !override
       - "5678:5678"
 """
+    files["mnemosyne"] = f"""# generated by p4m - do not edit
+services:
+  mnemosyne:
+    environment:
+{_env_yaml("mnemosyne", mnemosyne_env())}
+"""
     paths = {}
     for repo, text in files.items():
         p = STATE_DIR / f"{repo}.override.yml"
@@ -799,6 +849,8 @@ def resolve_services(names: list[str], default_all: bool = True) -> list[Service
             result.append(SVC[n])
         else:
             raise P4MError(f"unknown service '{n}'. Known: {', '.join(SVC)} (or all/core/test)")
+    if any(s.name == "mnemosyne" for s in result) and SVC["mnemosyne-db"] not in result:
+        result.insert(next(i for i, s in enumerate(result) if s.name == "mnemosyne"), SVC["mnemosyne-db"])
     seen, uniq = set(), []
     for s in result:
         if s.name not in seen:
@@ -807,9 +859,21 @@ def resolve_services(names: list[str], default_all: bool = True) -> list[Service
     return uniq
 
 
+def checked_out(repo: str) -> bool:
+    return repo not in REPOS or (ROOT / repo / ".git").exists()
+
+
 def by_repo(services: list[Service]) -> list[tuple[str, list[Service]]]:
-    return [(r, [s for s in services if s.repo == r]) for r in STACK_ORDER
-            if any(s.repo == r for s in services)]
+    """The services grouped by repo in start order; an optional repo that is not checked out is skipped with a note."""
+    groups = []
+    for r in STACK_ORDER:
+        if not any(s.repo == r for s in services):
+            continue
+        if r in OPTIONAL_REPOS and not checked_out(r):
+            warn(f"{r} is not checked out - skipping it (`p4m repos sync` clones it)")
+            continue
+        groups.append((r, [s for s in services if s.repo == r]))
+    return groups
 
 
 def wait_for_postgres(timeout: int = 600) -> None:
@@ -892,7 +956,10 @@ def repos_sync(pull: bool = True) -> None:
         path = ROOT / repo
         info(f"{repo} ({branch})")
         if not (path / ".git").exists():
-            run(["git", "clone", "--branch", branch, f"{GITHUB_ORG}/{repo}.git", str(path)])
+            cp = run(["git", "clone", "--branch", branch, f"{GITHUB_ORG}/{repo}.git", str(path)],
+                     check=repo not in OPTIONAL_REPOS)
+            if cp.returncode != 0:
+                warn(f"could not clone {repo} (optional) - the stack runs without it")
             continue
         git(repo, "fetch", "--all", "--prune", "--quiet")
         current = repo_branch(repo)
@@ -1107,7 +1174,10 @@ def cmd_doctor(args) -> int:
     info("Repositories")
     for repo, (branch, _) in REPOS.items():
         if not (ROOT / repo / ".git").exists():
-            err(f"{repo}: not cloned - run `p4m repos sync`"); problems += 1
+            if repo in OPTIONAL_REPOS:
+                warn(f"{repo}: not cloned (optional) - `p4m up` skips it; `p4m repos sync` clones it")
+            else:
+                err(f"{repo}: not cloned - run `p4m repos sync`"); problems += 1
             continue
         cur = repo_branch(repo)
         (ok if cur == branch else warn)(f"{repo}: on '{cur}'" + ("" if cur == branch else f" (expected '{branch}')"))
@@ -1338,7 +1408,10 @@ def cmd_up(args) -> None:
     first_db = any(s.repo == "gaia" for s in services) and container_state(PG_CONTAINER)[0] == "missing"
     if any(s.name == "prometheus" for s in services):
         ensure_prometheus_deps()
-    for repo, svcs in by_repo(services):
+    groups = by_repo(services)
+    if any(r == "mnemosyne" for r, _ in groups) and ensure_mnemosyne_key():
+        ok("generated a Mnemosyne credential key in p4m.env")
+    for repo, svcs in groups:
         info(f"Starting {repo}: {', '.join(s.name for s in svcs)}")
         extra = ["--build"] if args.build else []
         compose(repo, "up", "-d", *extra, *[s.compose for s in svcs])
@@ -1359,6 +1432,8 @@ def cmd_down(args) -> None:
             stop_watch(repo)
     if not args.services:
         for repo in reversed(STACK_ORDER):
+            if repo in OPTIONAL_REPOS and not checked_out(repo):
+                continue
             info(f"Stopping {repo}")
             # never drop the proxy volume: it holds the local CA you trusted
             vol = ["-v"] if args.volumes and repo != PROXY else []
@@ -1905,6 +1980,8 @@ def cmd_setup(args) -> None:
 
     info("Step 5/8  images")
     for repo in STACK_ORDER[1:]:
+        if repo in OPTIONAL_REPOS and not checked_out(repo):
+            continue
         compose(repo, "pull", "--ignore-buildable", "--quiet", check=False)
         compose(repo, "build", *(["--pull"] if args.pull else []))
 

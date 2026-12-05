@@ -11,6 +11,7 @@ Everything is served over **HTTPS** with real hostnames under one configurable d
 | https://api.local-projects4.me | gaia (API) |
 | https://hermes.local-projects4.me | hermes (Socket.IO, `wss://`) |
 | https://ares.local-projects4.me/docs | ares (AI service) |
+| https://mnemosyne.local-projects4.me/health | mnemosyne (workspace knowledge service; its own Postgres `mnemosyne-db` has no route) |
 | https://api-test.local-projects4.me | gaia-test (pr4m_test) |
 | https://api-test-hermes-down.local-projects4.me | gaia-test-hermes-down |
 | https://api-test-ares.local-projects4.me | gaia-test-ares (pr4m_test, `LLM_SERVICE_URL` = ares-dev) |
@@ -29,7 +30,7 @@ The domain is the `P4M_DOMAIN` setting in `p4m.env`. Change it and every URL fol
 
 ```
 Projects4Me\
-├─ ares\  docker-images\  gaia\  hermes\  prometheus\   ← the repos (untouched)
+├─ ares\  docker-images\  gaia\  hermes\  mnemosyne\  prometheus\   ← the repos (untouched)
 ├─ .dev-tools-runtime\         ← worktree of dev-tools' origin/main the tools run from (`p4m runtime`)
 └─ dev-tools\
    ├─ installer\                ← p4m itself
@@ -67,6 +68,20 @@ cd D:\Claude\Workspace\Projects\Projects4Me\dev-tools
 Already set up? Run `.\p4m trust` and `.\p4m hosts` once, then `.\p4m up`.
 
 Put your key in `p4m.env` → `ANTHROPIC_API_KEY=...` to enable ares.
+## Mnemosyne
+
+Mnemosyne (`mnemosyne/`, branch `main`, its own `docker-compose.yml`) runs as `mnemosyne` plus its Postgres
+`mnemosyne-db`. `p4m up mnemosyne` starts both and `https://mnemosyne.<domain>/health` answers through the proxy.
+
+- **Optional checkout.** Without a `mnemosyne/` folder `p4m up` skips it with a note, `p4m down` ignores it and
+  nothing else changes. `p4m repos sync` clones it.
+- **Gaia.** `MNEMOSYNE_GAIA_URL` is `http://gaia-dev:80` (the docker network, no CA needed).
+- **Settings in `p4m.env`.** `p4m up mnemosyne` generates `MNEMOSYNE_CREDENTIAL_KEY_ID` and
+  `MNEMOSYNE_CREDENTIAL_KEYS` when the keys are missing and never prints them. Don't change or share them: stored
+  repository credentials can't be read with another key. `MNEMOSYNE_GAIA_ENROLLMENT_TOKEN` is optional.
+- **Enrollment.** Until Mnemosyne's `am-enroll` change is merged (or while no enrollment token is set) the service
+  runs but stays unenrolled with Gaia.
+
 Firefox uses its own certificate store: set `security.enterprise_roots.enabled = true` in `about:config`.
 
 ## Everyday commands
@@ -123,7 +138,7 @@ templates with their keys.
 | `p4m diag [svc…]` | Write a full diagnostics report (status, probes, logs) to `dev-tools/logs/` |
 | `p4m runtime setup\|update\|status` | The runtime copy of dev-tools (`.dev-tools-runtime`, a worktree of `origin/main`) that Talos and the agents' tooling run from; `update` fast-forwards it, refusing while a Talos run is active (`--force` for a stale one). See the Talos README |
 
-Service names: `proxy postgres gaia hermes ares prometheus gaia-test gaia-test-hermes-down gaia-test-ares hermes-test`.
+Service names: `proxy postgres gaia mnemosyne mnemosyne-db hermes ares prometheus gaia-test gaia-test-hermes-down gaia-test-ares hermes-test`.
 Groups: `all`, `core`, `test`, or a repo name (`gaia` = all gaia services).
 
 ## How the URLs are wired
