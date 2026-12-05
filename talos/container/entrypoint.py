@@ -140,9 +140,11 @@ def layout():
     tools = WORK / "dev-tools"
     (tools / "ai" / "config.local.json").write_text(os.environ.get("TALOS_AI_CONFIG", "{}"), encoding="utf-8")
     MCP.parent.mkdir(exist_ok=True)
-    MCP.write_text(json.dumps({"mcpServers": {"gaia": {
-        "type": "stdio", "command": "python3", "args": [str(RUNTIME / "gaia-mcp" / "server.py")]}}}),
-        encoding="utf-8")
+    servers = {"gaia": {"type": "stdio", "command": "python3", "args": [str(RUNTIME / "gaia-mcp" / "server.py")]}}
+    if os.environ.get("MNEMOSYNE_URL"):      # the bridge inherits MNEMOSYNE_*, GAIA_TOKEN_FILE and the CA from here
+        servers["mnemosyne"] = {"type": "stdio", "command": "python3",
+                                "args": [str(RUNTIME / "mnemosyne-mcp" / "server.py")]}
+    MCP.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
     say(f"workspace ready for #{issue} ({repo}, {branch})")
 
 

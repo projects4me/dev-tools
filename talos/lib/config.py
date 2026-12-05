@@ -29,7 +29,7 @@ class TalosError(Exception):
     """A step failed; the message says which and why."""
 
 
-def _env_value(path, key):
+def env_value(path, key):
     """One KEY from an env file (empty when the file or key is missing)."""
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -57,7 +57,7 @@ def settings(local_dir=None):
             local_cfg = json.load(f)
     cfg.update(local_cfg)
     if not local_cfg.get("gaiaUrl"):
-        cfg["gaiaUrl"] = _env_value(local_dir / "gaia-mcp" / "gaia-mcp.env", "GAIA_URL") or cfg.get("gaiaUrl")
+        cfg["gaiaUrl"] = env_value(local_dir / "gaia-mcp" / "gaia-mcp.env", "GAIA_URL") or cfg.get("gaiaUrl")
     return cfg
 
 

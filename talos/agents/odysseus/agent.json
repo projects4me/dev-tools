@@ -86,6 +86,8 @@
     "Agent",
     "Skill",
     "mcp__gaia",
+    "mcp__mnemosyne__facts",
+    "mcp__mnemosyne__validate",
     "Bash(dev-tools/ai/ai:*)",
     "Bash(dev-tools/odysseus/odysseus:*)",
     "Bash(dev-tools/installer/p4m:*)",

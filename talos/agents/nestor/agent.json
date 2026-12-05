@@ -41,6 +41,8 @@
     "mcp__gaia__gaia_list_projects",
     "mcp__gaia__gaia_project_options",
     "mcp__gaia__gaia_whoami",
+    "mcp__mnemosyne__facts",
+    "mcp__mnemosyne__validate",
     "Edit(dev-tools/talos/state/nestor/map.md)"
   ],
   "deniedTools": [

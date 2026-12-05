@@ -111,7 +111,12 @@ the tooling its agents call therefore run from a separate copy: `<workspace>/.de
   `allowedTools` rules keep saying `dev-tools/ai/ai`. `P4M_RUNTIME=off` runs the copy you called instead (to try
   a tooling branch by hand).
 - Talos gives its agents the gaia MCP server from the runtime copy (`--strict-mcp-config`,
-  `state/<agent>/mcp.json`), and reads `agent.json` and the role prompts from it.
+  `state/<agent>/mcp.json`), and reads `agent.json` and the role prompts from it. With `MNEMOSYNE_URL` set (in the
+  agent's `gaiaEnv` file, e.g. `gaia-mcp.env`, or its `agent.json` `env`, which wins; `MNEMOSYNE_CA_FILE` likewise) it also
+  registers the `mnemosyne` bridge (`mnemosyne-mcp`), which inherits the agent's `GAIA_*` env, so a delegated agent's
+  renewed `GAIA_TOKEN_FILE` is what it signs in with. Without the URL the file is exactly the gaia entry. Container
+  runs pass `MNEMOSYNE_URL` and the CA file through and the entrypoint writes the same entry. `odysseus` and `nestor`
+  may call `mcp__mnemosyne__facts` and `mcp__mnemosyne__validate`; what the roles do with them is up to their prompts.
 - This machine's files stay in `dev-tools/` whichever copy runs: `*/state/` (talos.db, logs, kb.db, timers, sim),
   `*.local.json` (including `talos/agents/<agent>/agent.local.json`), `gaia-mcp/*.env`, `odysseus/odysseus.env`,
   `p4m.env` and `.p4m/`.

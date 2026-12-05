@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import memory, runner
 from .config import CONTAINER_DIR, LOCAL_DIR, WORKSPACE, TalosError
+from .mcp import mnemosyne_settings
 
 WORK = "/work"                                   # the issue's work volume: workspace, runtime and repo clones
 CLAUDE_HOME = "/home/talos/.claude"            # the image user's home (talos/container/Dockerfile)
@@ -33,7 +34,11 @@ MEMORY = "/memory"                               # the workspace's auto-memory f
 BASE_BRANCH = {"dev-tools": "main"}
 CLAUDE_CREDENTIALS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 ENV_FILES = ("odysseus/odysseus.env", "talos/container.env")   # under <workspace>/dev-tools; missing ones are skipped
-FILES = {"ODYSSEUS_SSH_KEY": "~/.ssh/agent_odysseus", "GAIA_CA_FILE": None}   # variable -> default host path
+FILES = {   # variable -> default host path
+    "ODYSSEUS_SSH_KEY": "~/.ssh/agent_odysseus",
+    "GAIA_CA_FILE": None,
+    "MNEMOSYNE_CA_FILE": None,
+}
 CLAUDE_HOMES = ("bind", "volume", "none")
 GITHUB_TOKEN = "GH_TOKEN"                        # only from the credential files: always Odysseus's
 
@@ -143,6 +148,7 @@ class ContainerRunner(runner.Runner):
             values.update({k: job.env[k] for k in DELEGATED_GAIA if job.env.get(k)})
         elif gaia_env.is_file():
             values.update({k: v for k, v in read_env_file(gaia_env).items() if k.startswith("GAIA_")})
+        values.update(mnemosyne_settings(gaia_env, job.env))     # the entrypoint registers the bridge from these
         for name in self.settings.get("envFiles", ENV_FILES):   # after: GH_TOKEN is Odysseus's, not the engineer's
             path = LOCAL_DIR / name
             if path.is_file():
