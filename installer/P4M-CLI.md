@@ -10,6 +10,7 @@ Everything is served over **HTTPS** with real hostnames under one configurable d
 | https://app.local-projects4.me | prometheus (frontend) |
 | https://api.local-projects4.me | gaia (API) |
 | https://hermes.local-projects4.me | hermes (Socket.IO, `wss://`) |
+| https://collab.local-projects4.me | collab (Docs collab server, `wss://`) |
 | https://ares.local-projects4.me/docs | ares (AI service) |
 | https://mnemosyne.local-projects4.me/health | mnemosyne (workspace knowledge service; its own Postgres `mnemosyne-db` has no route) |
 | https://api-test.local-projects4.me | gaia-test (pr4m_test) |
@@ -69,6 +70,29 @@ cd D:\Claude\Workspace\Projects\Projects4Me\dev-tools
 Already set up? Run `.\p4m trust` and `.\p4m hosts` once, then `.\p4m up`.
 
 Put your key in `p4m.env` → `ANTHROPIC_API_KEY=...` to enable ares.
+
+## Docs collab and Clio
+
+The Docs collab server is the `collab` service of hermes' own compose file: `p4m up` starts it with the core
+services, `p4m up collab` on its own (`p4m up hermes` names only the relay). The browser opens
+`wss://collab.<domain>` (`COLLAB_URL_DEV`), and the doc editor appears once it syncs. Gaia and collab share
+`COLLAB_SECRET`, which p4m generates into `p4m.env` (an empty one is replaced). Only gaia-dev notifies collab: the
+test Gaias keep `COLLAB_URL` empty. Existing setups need `p4m hosts` once for the new `collab.<domain>` name.
+
+collab runs `node server.js` without a file watcher: after editing `hermes/collab`, run `p4m restart collab`. After a
+dependency change, run `p4m down collab` then `p4m up collab --build`: a plain recreate keeps the old `node_modules`
+volume.
+
+Clio (Docs Ask/Review) runs in ares. p4m gives ares `COLLAB_URL`, `GAIA_URL`, `HERMES_URL` and `MNEMOSYNE_URL` on
+the docker network; ares also needs its own Gaia sign-in, which you create once:
+
+1. In the local app, create a Serviceclient of kind `ares`.
+2. Put its id and secret in `p4m.env` as `GAIA_CLIENT_ID` and `GAIA_CLIENT_SECRET`, then `p4m up ares`.
+
+Until both are set, `p4m up` and `p4m doctor` warn, and ares logs "Clio is off" (search sync stays off too).
+Clio results are grounded only when Mnemosyne runs (`p4m up mnemosyne`) with a repository credential and a
+finished index; otherwise Ares marks them ungrounded.
+
 ## Mnemosyne
 
 Mnemosyne (`mnemosyne/`, branch `main`, its own `docker-compose.yml`) runs as `mnemosyne` plus its Postgres
@@ -139,7 +163,7 @@ templates with their keys.
 | `p4m diag [svc…]` | Write a full diagnostics report (status, probes, logs) to `dev-tools/logs/` |
 | `p4m runtime setup\|update\|status` | The runtime copy of dev-tools (`.dev-tools-runtime`, a worktree of `origin/main`) that Talos and the agents' tooling run from; `update` fast-forwards it, refusing while a Talos run is active (`--force` for a stale one). See the Talos README |
 
-Service names: `proxy postgres gaia mnemosyne mnemosyne-db hermes ares prometheus gaia-test gaia-test-hermes-down gaia-test-ares hermes-test`.
+Service names: `proxy postgres gaia mnemosyne mnemosyne-db hermes collab ares prometheus gaia-test gaia-test-hermes-down gaia-test-ares hermes-test`.
 Groups: `all`, `core`, `test`, or a repo name (`gaia` = all gaia services).
 
 ## How the URLs are wired
@@ -151,11 +175,17 @@ from `P4M_DOMAIN`, and `p4m urls` prints the current values:
 |---|---|---|
 | prometheus | `API_HOST_DEV` | `https://api.<domain>` |
 | prometheus | `HERMES_URL_DEV` | `https://hermes.<domain>` |
+| prometheus | `COLLAB_URL_DEV` | `wss://collab.<domain>` |
 | gaia | `HERMES_URL` | `https://hermes.<domain>` (gaia-test: `hermes-test.`) |
 | gaia | `LLM_SERVICE_URL` | `https://ares.<domain>` |
 | gaia | `FRONTEND_HOST` | `app.<domain>` (links in emails) |
 | hermes | `GAIA_URL` | `https://api.<domain>` (hermes-test: `api-test.`) |
 | hermes | `CORS_ORIGIN` | `https://app.<domain>` |
+| gaia (dev only) | `COLLAB_URL` | `http://collab:1234` (docker network) |
+| collab | `GAIA_URL` | `http://gaia-dev:80` (docker network) |
+| collab | `COLLAB_ALLOWED_ORIGINS` | `https://app.<domain>` |
+| ares | `GAIA_URL`, `HERMES_URL` | `http://gaia-dev:80`, `http://hermes:9000` (docker network) |
+| ares | `COLLAB_URL`, `MNEMOSYNE_URL` | `ws://collab:1234`, `http://mnemosyne-dev:8000` (docker network) |
 
 A cloud environment sets the same variables to its own hostnames, for example `https://api.projects4.me`.
 
@@ -203,6 +233,8 @@ the page works through the proxy.
 |---|---|---|
 | `P4M_DOMAIN` | local-projects4.me | Base domain for every URL. After changing it, run `p4m hosts` then `p4m up` |
 | `ANTHROPIC_API_KEY` | empty | ares AI calls |
+| `GAIA_CLIENT_ID`, `GAIA_CLIENT_SECRET` | empty | Ares' Serviceclient (kind `ares`), for Clio and search sync; see Docs collab and Clio |
+| `COLLAB_SECRET` | generated | Shared by gaia-dev and collab; recreate both after changing it (`p4m up gaia collab`) |
 | `SETTINGS_ENCRYPTION_KEY` | generated | Encrypts Gaia's secure settings (e.g. the SMTP password). A random key per machine, added on first use; never commit it, and don't change it (settings saved with it become unreadable). Recreate gaia after it's added: `p4m up gaia` |
 | `GAIA_XDEBUG_PORT` | 9003 | Xdebug client port (repo uses 9000 = hermes) |
 | `GAIA_XDEBUG_MODE` | debug,develop | Set to `off` for faster requests |
