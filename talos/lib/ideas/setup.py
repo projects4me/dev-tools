@@ -100,7 +100,7 @@ def start(agent, cfg, claude):
             codes.update(tracker.project_codes())
         return codes
 
-    launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json"))
+    launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env))
     kb = KbSync(sync_as(env), int(cfg.get("kbMaxAgeMinutes", 10)))
     conversation = Conversation(agent, client, progress, launcher, kb, project_codes, knowledge_map(agent),
                                 milestones=tracker.milestones, project_ids=tracker.project_ids, renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,

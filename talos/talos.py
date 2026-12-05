@@ -130,7 +130,7 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
     With a `router` (the runtime's run-request socket) the step runner takes its requests from it, not from a
     socket of its own. Returns (dispatcher, the calls that stop its intake)."""
     dispatcher = Dispatcher(agent, tracker, claude, dry_run=dry_run,
-                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json"),
+                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
                             collector=lambda issue: gc_workspaces(only=issue), merge_route=merge_route,
                             docker_free=lambda: free_docker(agent, tracker), idle_free=lambda: free_idle(agent),
                             docker_pause=lambda: pause_heaviest(agent), docker_resume=lambda names: unpause(agent, names))
@@ -251,7 +251,7 @@ def cmd_dispatch(args):
     db.import_legacy()
     tracker = Tracker(agent)
     dispatcher = Dispatcher(agent, tracker, claude_bin(cfg.get("claudeBin")), dry_run=args.dry_run,
-                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json"))
+                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env))
     outcome = dispatcher.handle(args.issue)
     print(outcome or "skipped")
     return 0

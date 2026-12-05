@@ -148,6 +148,21 @@ class ContainerRunnerTest(unittest.TestCase):
         self.assertEqual(files[str(token.parent)], container.GAIA_TOKEN_DIR)
         self.assertNotIn("GAIA_PASSWORD", values)
 
+    def test_the_mnemosyne_url_and_ca_cross_into_the_container(self):
+        (self.tmp / "gaia.env").write_text("GAIA_EMAIL=agent@b\nMNEMOSYNE_URL=https://m\n", encoding="utf-8")
+        ca = self.tmp / "ca.pem"
+        ca.write_text("pem", encoding="utf-8")
+        files_setting = {"ODYSSEUS_SSH_KEY": None, "GAIA_CA_FILE": None, "MNEMOSYNE_CA_FILE": None}
+        with mock.patch.object(container, "FILES", files_setting):
+            agent = container_agent(self.tmp / "gaia.env")
+            values, files = container.ContainerRunner(agent).environment(job({"MNEMOSYNE_CA_FILE": str(ca)}))
+        self.assertEqual(values["MNEMOSYNE_URL"], "https://m")
+        self.assertEqual(files[str(ca)], values["MNEMOSYNE_CA_FILE"])
+
+    def test_without_a_mnemosyne_url_the_container_gets_none(self):
+        values, _ = container.ContainerRunner(container_agent()).environment(job())
+        self.assertNotIn("MNEMOSYNE_URL", values)
+
     def test_a_missing_key_file_fails_the_run(self):
         with self.assertRaises(TalosError):
             self.execute(job({"ODYSSEUS_SSH_KEY": str(self.tmp / "missing")}))
