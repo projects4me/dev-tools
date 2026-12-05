@@ -104,7 +104,8 @@ def validation_message(payload):
 def read_token_file(path):
     """The access token in GAIA_TOKEN_FILE. Read on every call: its owner renews it while the process runs."""
     try:
-        token = open(path, encoding="utf-8").read().strip()
+        with open(path, encoding="utf-8") as f:    # closed at once: an open handle blocks Talos' rename on Windows
+            token = f.read().strip()
     except OSError as e:
         raise GaiaError(f"Cannot read GAIA_TOKEN_FILE {path}: {e.strerror or e}")
     if not token:
@@ -232,6 +233,10 @@ class Gaia:
         return self._http(method, path, params=params, body=body, form=form, auth=False)
 
     # -- Auth --------------------------------------------------------------------------------
+
+    def forget_token(self):
+        """Drop the cached signed-in token after a service refused it, so the next token() signs in again."""
+        self.access_token = None
 
     def token(self):
         if self.token_source:

@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# mnemosyne-mcp: stdio MCP bridge to Mnemosyne with a fresh Gaia token per request. See README.md
+# pwd -W: a Windows path, because the script path is no longer converted for python (Git Bash)
+DIR="$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })"
+# Python: `python` on Windows (Git Bash; `python3` there may be the Microsoft Store stub, which hangs),
+# `python3` elsewhere (often the only one on Linux); whichever exists if that one doesn't.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) PY=python ;; *) PY=python3 ;; esac
+command -v "$PY" >/dev/null 2>&1 || { [ "$PY" = python ] && PY=python3 || PY=python; }
+# The runtime copy of dev-tools (`p4m runtime`) runs main's tooling while this checkout is worked;
+# P4M_RUNTIME=off runs this copy.
+RT="$DIR/../../.dev-tools-runtime/mnemosyne-mcp"
+[ "${P4M_RUNTIME:-}" = off ] || [ ! -f "$RT/server.py" ] || DIR="$RT"
+exec "$PY" "$DIR/server.py" "$@"

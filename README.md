@@ -9,6 +9,7 @@ used inside the **[Pr4M](https://github.com/projects4me/Pr4M)** workspace, which
 |---|---|
 | [`installer/`](installer/P4M-CLI.md) | **p4m**: installs prerequisites, clones the repos, runs the whole stack over HTTPS with a local CA (`p4m setup`, `up`, `down`, `db`, `test`, `trust`, …), and `p4m configure` for your personal settings |
 | [`gaia-mcp/`](gaia-mcp/README.md) | MCP server that lets Claude Code read and write Projects4Me issues (local or live) |
+| [`mnemosyne-mcp/`](mnemosyne-mcp/README.md) | stdio MCP bridge to Mnemosyne that sends a fresh Gaia token with every request |
 | [`odysseus/`](odysseus/README.md) | **Agent Odysseus**, the team's shared agent identity: git and `gh` as the agent, never as you |
 | [`ai/`](ai/README.md) | Workflow CLI for Claude Code: start an issue, log real elapsed time, run suites, commit, open PRs, answer reviews |
 | [`talos/`](talos/README.md) | Runs the agents with headless Claude Code: Agent Odysseus works issues assigned to it (Hermes); Agent Nestor brainstorms ideas (sim) |
