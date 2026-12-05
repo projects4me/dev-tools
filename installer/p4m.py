@@ -101,6 +101,11 @@ OPTIONAL_REPOS = {"mnemosyne"}
 
 ARES_INTERNAL_URL = "http://ares-dev:8000"   # ares as seen from other containers on the docker network
 GAIA_INTERNAL_URL = "http://gaia-dev:80"     # gaia as seen from other containers on the docker network
+COLLAB_INTERNAL = "collab:1234"              # the Docs collab server on the docker network (http for Gaia, ws for Ares)
+MNEMOSYNE_INTERNAL_URL = "http://mnemosyne-dev:8000"
+HERMES_INTERNAL_URL = "http://hermes:9000"
+# What Ares needs from p4m.env, beyond the URLs p4m sets, for Clio (Docs Ask/Review) and search sync
+ARES_CLIENT_SETTINGS = ("GAIA_CLIENT_ID", "GAIA_CLIENT_SECRET")
 MNEMOSYNE_KEY_ID = "local-1"
 PG_CONTAINER = "postgres-dev"
 PG_USER = "nouman"
@@ -131,6 +136,9 @@ SERVICES: list[Service] = [
             shell="bash", desc="PHP/Phalcon REST API"),
     Service("hermes", "hermes", "hermes", "hermes", "core", "hermes", "hermes:9000",
             "/socket.io/?EIO=4&transport=polling", desc="Socket.IO realtime server"),
+    # no health route: "/" gets Hocuspocus' plain-HTTP welcome (200) once the server is listening
+    Service("collab", "hermes", "collab", "collab", "core", "collab", COLLAB_INTERNAL, "/",
+            desc="Docs collab server (Yjs documents, saves to Gaia)"),
     Service("ares", "ares", "ares", "ares-dev", "core", "ares", "ares-dev:8000", "/docs",
             shell="bash", desc="FastAPI AI service"),
     Service("mnemosyne", "mnemosyne", "mnemosyne", "mnemosyne-dev", "core", "mnemosyne",
@@ -161,6 +169,11 @@ P4M_DOMAIN=local-projects4.me
 
 # Required for ares (AI features). Leave empty to run ares without AI calls.
 ANTHROPIC_API_KEY=
+
+# Ares' own Gaia sign-in, needed for Clio (Docs Ask/Review) and search sync; without it ares logs
+# "Clio is off". Create it once in the local app: a Serviceclient of kind "ares", then copy its id and secret here.
+GAIA_CLIENT_ID=
+GAIA_CLIENT_SECRET=
 
 # Xdebug in gaia-dev. The repo config points Xdebug at port 9000, which is
 # hermes' port; p4m moves it to 9003 (the IDE default). Set mode to "off" for speed.
@@ -208,8 +221,9 @@ def url_env() -> dict[str, dict[str, str]]:
     the compose overrides and `p4m urls`. The variable names are the ones the repos read."""
     D = domain()
     return {
+        # collab only for gaia-dev: the test Gaias must not notify the dev collab server
         "gaia": {"FRONTEND_HOST": f"app.{D}", "HERMES_URL": f"https://hermes.{D}",
-                 "LLM_SERVICE_URL": f"https://ares.{D}"},
+                 "LLM_SERVICE_URL": f"https://ares.{D}", "COLLAB_URL": f"http://{COLLAB_INTERNAL}"},
         "gaia-test": {"FRONTEND_HOST": f"app.{D}", "HERMES_URL": f"https://hermes-test.{D}",
                       "LLM_SERVICE_URL": f"https://ares.{D}"},
         "gaia-test-hermes-down": {"FRONTEND_HOST": f"app.{D}", "LLM_SERVICE_URL": f"https://ares.{D}"},
@@ -220,8 +234,31 @@ def url_env() -> dict[str, dict[str, str]]:
         "mnemosyne": {"MNEMOSYNE_GAIA_URL": GAIA_INTERNAL_URL},
         "hermes": {"GAIA_URL": f"https://api.{D}", "CORS_ORIGIN": f"https://app.{D}"},
         "hermes-test": {"GAIA_URL": f"https://api-test.{D}", "CORS_ORIGIN": f"https://app.{D}"},
-        "prometheus": {"API_HOST_DEV": f"https://api.{D}", "HERMES_URL_DEV": f"https://hermes.{D}"},
+        "collab": {"GAIA_URL": GAIA_INTERNAL_URL, "COLLAB_ALLOWED_ORIGINS": f"https://app.{D}"},
+        # all on the docker network, like gaia-test-ares
+        "ares": {"GAIA_URL": GAIA_INTERNAL_URL, "HERMES_URL": HERMES_INTERNAL_URL,
+                 "COLLAB_URL": f"ws://{COLLAB_INTERNAL}", "MNEMOSYNE_URL": MNEMOSYNE_INTERNAL_URL},
+        "prometheus": {"API_HOST_DEV": f"https://api.{D}", "HERMES_URL_DEV": f"https://hermes.{D}",
+                       "COLLAB_URL_DEV": f"wss://collab.{D}"},
     }
+
+
+def missing_ares_client(cfg: dict[str, str]) -> list[str]:
+    """The Ares Gaia client settings p4m.env lacks; Clio and search sync stay off until both are set."""
+    return [n for n in ARES_CLIENT_SETTINGS if not cfg.get(n)]
+
+
+def ares_client_warning(missing: list[str]) -> str:
+    return (f"{' and '.join(missing)} empty in p4m.env - ares runs with Clio (Docs Ask/Review) and search sync off;"
+            " create a Serviceclient of kind 'ares' in the app and set them")
+
+
+def ares_setting_warnings(cfg: dict[str, str]) -> list[str]:
+    """The ares settings p4m.env lacks, one warning each: `p4m doctor` prints them, and `p4m up` when it starts ares."""
+    found = [] if cfg.get("ANTHROPIC_API_KEY") else ["ANTHROPIC_API_KEY empty in p4m.env - ares AI endpoints will fail"]
+    if missing := missing_ares_client(cfg):
+        found.append(ares_client_warning(missing))
+    return found
 
 
 def mnemosyne_env() -> dict[str, str]:
@@ -300,6 +337,12 @@ def settings_key_entry() -> str:
             f"SETTINGS_ENCRYPTION_KEY={base64.b64encode(secrets.token_bytes(32)).decode('ascii')}\n")
 
 
+def collab_secret_entry() -> str:
+    """A new secret Gaia and the Docs collab server share; gaia's and hermes' compose files both read COLLAB_SECRET."""
+    return ("\n# Shared by gaia-dev and the Docs collab server. Generated for this machine: never commit it or share it.\n"
+            f"COLLAB_SECRET={secrets.token_urlsafe(32)}\n")
+
+
 def load_env() -> dict[str, str]:
     if not ENV_FILE.exists():
         ENV_FILE.write_text(DEFAULT_ENV, encoding="utf-8")
@@ -312,6 +355,11 @@ def load_env() -> dict[str, str]:
     text = ENV_FILE.read_text(encoding="utf-8")
     if not re.search(r"^\s*SETTINGS_ENCRYPTION_KEY\s*=", text, re.M):   # added once; an existing key is kept
         ENV_FILE.write_text(text.rstrip("\n") + "\n" + settings_key_entry(), encoding="utf-8")
+    text = ENV_FILE.read_text(encoding="utf-8")
+    # an empty one is replaced too: gaia would send no secret while collab falls back to its development default
+    if not re.search(r"^[ \t]*COLLAB_SECRET[ \t]*=[ \t]*\S", text, re.M):
+        text = re.sub(r"^[ \t]*COLLAB_SECRET[ \t]*=.*\n?", "", text, flags=re.M)
+        ENV_FILE.write_text(text.rstrip("\n") + "\n" + collab_secret_entry(), encoding="utf-8")
     values: dict[str, str] = {}
     for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -541,6 +589,11 @@ services:
 {node_ca}
     networks: [{NETWORK}]
     ports: !reset []
+  collab:
+    environment:
+{_env_yaml("collab")}
+    networks: [{NETWORK}]
+    ports: !reset []
 networks:
   {NETWORK}:
     external: true
@@ -593,7 +646,7 @@ services:
       context: .
     image: p4m/ares:dev
     environment:
-      WATCHFILES_FORCE_POLLING: "{'true' if poll else 'false'}"
+{_env_yaml("ares", {"WATCHFILES_FORCE_POLLING": 'true' if poll else 'false'})}
     healthcheck:
       # repo healthcheck uses curl (not in python:slim) against /health (no such route)
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]
@@ -1210,10 +1263,11 @@ def cmd_doctor(args) -> int:
 
     info("Settings (p4m.env)")
     cfg = settings()
-    if cfg.get("ANTHROPIC_API_KEY"):
-        ok("ANTHROPIC_API_KEY set")
-    else:
-        warn("ANTHROPIC_API_KEY empty - ares will start but AI endpoints will fail")
+    ares_warnings = ares_setting_warnings(cfg)
+    for message in ares_warnings:
+        warn(message)
+    if not ares_warnings:
+        ok("ares settings set (ANTHROPIC_API_KEY, GAIA_CLIENT_ID, GAIA_CLIENT_SECRET)")
     if cfg.get("SETTINGS_ENCRYPTION_KEY"):
         ok("SETTINGS_ENCRYPTION_KEY set")
     else:
@@ -1403,8 +1457,9 @@ def cmd_up(args) -> None:
         warn(f"hosts file has no/old *.{domain()} entries - run `p4m hosts`")
     if ca_trusted() is False:
         warn("browser will not trust the local CA yet - run `p4m trust`")
-    if any(s.name == "ares" for s in services) and not settings().get("ANTHROPIC_API_KEY"):
-        warn("ANTHROPIC_API_KEY is empty in p4m.env - ares AI endpoints will fail")
+    if any(s.name == "ares" for s in services):
+        for message in ares_setting_warnings(settings()):
+            warn(message)
     first_db = any(s.repo == "gaia" for s in services) and container_state(PG_CONTAINER)[0] == "missing"
     if any(s.name == "prometheus" for s in services):
         ensure_prometheus_deps()
