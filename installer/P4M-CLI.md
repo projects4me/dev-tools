@@ -103,7 +103,9 @@ Mnemosyne (`mnemosyne/`, branch `main`, its own `docker-compose.yml`) runs as `m
 - **Gaia.** `MNEMOSYNE_GAIA_URL` is `http://gaia-dev:80` (the docker network, no CA needed).
 - **Settings in `p4m.env`.** `p4m up mnemosyne` generates `MNEMOSYNE_CREDENTIAL_KEY_ID` and
   `MNEMOSYNE_CREDENTIAL_KEYS` when the keys are missing and never prints them. Don't change or share them: stored
-  repository credentials can't be read with another key. `MNEMOSYNE_GAIA_ENROLLMENT_TOKEN` is optional.
+  repository credentials can't be read with another key. A key is `<key id>:<32 bytes, standard base64>`; a URL-safe
+  key (with `-` or `_`, as older p4m versions wrote) is rewritten to standard base64 of the same bytes on the next
+  `p4m up mnemosyne`, since Mnemosyne rejects it. `MNEMOSYNE_GAIA_ENROLLMENT_TOKEN` is optional.
 - **Enrollment.** Until Mnemosyne's `am-enroll` change is merged (or while no enrollment token is set) the service
   runs but stays unenrolled with Gaia.
 
