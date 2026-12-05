@@ -186,7 +186,7 @@ FILE_WATCH_POLLING=auto
 
 # Mnemosyne (https://mnemosyne.<domain>). `p4m up mnemosyne` generates a credential key into this file
 # when MNEMOSYNE_CREDENTIAL_KEYS is missing (never printed; don't change it, stored credentials need it).
-#   MNEMOSYNE_CREDENTIAL_KEYS=<key id>:<key>[,<key id>:<key>...]   MNEMOSYNE_CREDENTIAL_KEY_ID=<id used to encrypt>
+#   MNEMOSYNE_CREDENTIAL_KEYS=<key id>:<base64 key>[,...]   MNEMOSYNE_CREDENTIAL_KEY_ID=<id used to encrypt>
 # Optional: MNEMOSYNE_GAIA_ENROLLMENT_TOKEN. Without it (or without the am-enroll change merged in Mnemosyne)
 # the service runs but stays unenrolled with Gaia.
 
@@ -268,12 +268,39 @@ def mnemosyne_env() -> dict[str, str]:
 
 
 def mnemosyne_key_entry() -> str:
-    """New credential key settings for Mnemosyne's encrypted repository credentials (32 random bytes, urlsafe base64)."""
-    key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
+    """New credential key settings for Mnemosyne's encrypted repository credentials (32 random bytes, standard base64:
+    Mnemosyne's parse_keys rejects the URL-safe alphabet)."""
+    key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
     return ("\n# Encrypts the repository credentials Mnemosyne stores. Generated for this machine: never commit it\n"
             "# or share it, and don't change it - stored credentials can't be read with another key.\n"
             f"MNEMOSYNE_CREDENTIAL_KEY_ID={MNEMOSYNE_KEY_ID}\n"
             f"MNEMOSYNE_CREDENTIAL_KEYS={MNEMOSYNE_KEY_ID}:{key}\n")
+
+
+def _standard_key_entry(entry: str) -> str:
+    """One `<id>:<key>` entry with a URL-safe 32-byte key re-encoded as standard base64 (same bytes). Anything else,
+    a quoted value included, is returned as is for Mnemosyne to report."""
+    key_id, sep, key = entry.partition(":")
+    if not sep or not re.search(r"[-_]", key):
+        return entry
+    stripped = key.strip()
+    try:
+        raw = base64.b64decode(stripped.translate(str.maketrans("-_", "+/")) + "=" * (-len(stripped) % 4),
+                               validate=True)
+    except ValueError:
+        return entry
+    if len(raw) != 32:
+        return entry
+    return f"{key_id}{sep}{key.replace(stripped, base64.b64encode(raw).decode('ascii'), 1)}"
+
+
+def with_standard_mnemosyne_keys(text: str) -> str:
+    """p4m.env text with each URL-safe key in MNEMOSYNE_CREDENTIAL_KEYS re-encoded as standard base64. Older p4m
+    versions generated URL-safe keys, which Mnemosyne rejects; the bytes stay the same, so stored credentials still
+    open."""
+    def convert(m: re.Match) -> str:
+        return m.group(1) + ",".join(_standard_key_entry(e) for e in m.group(2).split(","))
+    return re.sub(r"^([ \t]*MNEMOSYNE_CREDENTIAL_KEYS[ \t]*=)(.*)$", convert, text, flags=re.M)
 
 
 def ensure_mnemosyne_key() -> bool:
@@ -284,6 +311,16 @@ def ensure_mnemosyne_key() -> bool:
     # an empty or half-set pair is replaced, so the id and the key list always match
     text = re.sub(r"^\s*MNEMOSYNE_CREDENTIAL_KEY(S|_ID)\s*=.*\n?", "", text, flags=re.M)
     ENV_FILE.write_text(text.rstrip("\n") + "\n" + mnemosyne_key_entry(), encoding="utf-8")
+    return True
+
+
+def convert_mnemosyne_keys() -> bool:
+    """Rewrite URL-safe Mnemosyne credential keys in p4m.env as standard base64 (same bytes). True when it changed."""
+    text = ENV_FILE.read_text(encoding="utf-8") if ENV_FILE.exists() else ""
+    converted = with_standard_mnemosyne_keys(text)
+    if converted == text:
+        return False
+    ENV_FILE.write_text(converted, encoding="utf-8")
     return True
 
 
@@ -1464,8 +1501,11 @@ def cmd_up(args) -> None:
     if any(s.name == "prometheus" for s in services):
         ensure_prometheus_deps()
     groups = by_repo(services)
-    if any(r == "mnemosyne" for r, _ in groups) and ensure_mnemosyne_key():
-        ok("generated a Mnemosyne credential key in p4m.env")
+    if any(r == "mnemosyne" for r, _ in groups):
+        if ensure_mnemosyne_key():
+            ok("generated a Mnemosyne credential key in p4m.env")
+        elif convert_mnemosyne_keys():
+            ok("converted the Mnemosyne credential key in p4m.env to standard base64 (same key)")
     for repo, svcs in groups:
         info(f"Starting {repo}: {', '.join(s.name for s in svcs)}")
         extra = ["--build"] if args.build else []
