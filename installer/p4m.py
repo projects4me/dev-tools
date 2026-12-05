@@ -2026,6 +2026,14 @@ def cmd_configure(args) -> int:
     return rc
 
 
+def cmd_mcp(args) -> int:
+    """Register the workspace's MCP servers (gaia, mnemosyne) with Claude Code; touches no credentials."""
+    sys.path.insert(0, str(INSTALLER_DIR))
+    import configure  # noqa: E402  (its paths; dev-tools/installer/configure.py)
+    import mcp_register  # noqa: E402
+    return 0 if mcp_register.register_mcp(configure.TOOLS_DIR, configure.GAIA_ENV) else 1
+
+
 def ensure_runtime() -> None:
     """Create the runtime copy of dev-tools if it is missing; a failure is a warning (the tools still run from the
     checkout), with the command to retry."""
@@ -2290,6 +2298,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("configure", help="your settings + the shared Agent Odysseus credentials (re-runnable)",
                        add_help=False)
     s.add_argument("rest", nargs=argparse.REMAINDER); s.set_defaults(fn=cmd_configure)
+
+    s = sub.add_parser("mcp", help="register the gaia and mnemosyne MCP servers with Claude Code (idempotent)")
+    s.add_argument("action", choices=["register"]); s.set_defaults(fn=cmd_mcp)
 
     s = sub.add_parser("runtime", help="the runtime copy of dev-tools Talos and the agents run from: "
                                        "setup|update|status")

@@ -40,8 +40,10 @@ Without `MNEMOSYNE_URL`, or with a CA file that can't be read, it exits with cod
 ## Run
 
 Claude Code starts it as a stdio server: the command is `dev-tools/mnemosyne-mcp/mnemosyne-mcp`
-(`mnemosyne-mcp.cmd` on Windows), with `MNEMOSYNE_URL` in its env. Registering it (Talos runs, `p4m mcp register`)
-is up to those tools.
+(`mnemosyne-mcp.cmd` on Windows), with `MNEMOSYNE_URL` in its env. `dev-tools/installer/p4m mcp register`
+registers it with Claude Code (user scope, name `mnemosyne`) while `MNEMOSYNE_URL` is set in `gaia-mcp.env`, and removes
+the registration when it isn't. The bridge signs in with your own `gaia-mcp.env` identity; the command never reads or
+writes credentials, is idempotent, and re-points a registration that names another folder. `p4m configure` runs it too.
 
 ## Tests
 
