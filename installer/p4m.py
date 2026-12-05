@@ -106,6 +106,16 @@ MNEMOSYNE_INTERNAL_URL = "http://mnemosyne-dev:8000"
 HERMES_INTERNAL_URL = "http://hermes:9000"
 # What Ares needs from p4m.env, beyond the URLs p4m sets, for Clio (Docs Ask/Review) and search sync
 ARES_CLIENT_SETTINGS = ("GAIA_CLIENT_ID", "GAIA_CLIENT_SECRET")
+# Ares' model and limit settings, passed on from p4m.env when set (Ares' own defaults apply otherwise)
+ARES_MODEL_SETTINGS = (
+    "ARES_DEFAULT_MODEL", "ARES_DEFAULT_MAX_TOKENS",
+    "ARES_DOCS_ASK_MODEL", "ARES_DOCS_ASK_MAX_TOKENS",
+    "ARES_DOCS_COMPLETE_MODEL", "ARES_DOCS_COMPLETE_MAX_TOKENS",
+    "ARES_DOCS_REVIEW_MODEL", "ARES_DOCS_REVIEW_MAX_TOKENS",
+    "CLIO_MODEL", "CLIO_MAX_TOKENS", "CLIO_MODEL_PRICES", "CLIO_RETRY_WAIT_SECONDS",
+    "CLIO_QUEUE_SIZE", "CLIO_CONCURRENCY", "CLIO_ASK_BEFORE_CHARS", "CLIO_ASK_AFTER_CHARS",
+    "CLIO_GROUNDING_MAX_SUBJECTS", "CLIO_GROUNDING_MAX_KNOWLEDGE_CHARS",
+)
 MNEMOSYNE_KEY_ID = "local-1"
 PG_CONTAINER = "postgres-dev"
 PG_USER = "nouman"
@@ -169,6 +179,12 @@ P4M_DOMAIN=local-projects4.me
 
 # Required for ares (AI features). Leave empty to run ares without AI calls.
 ANTHROPIC_API_KEY=
+
+# Optional Ares model settings, passed to the ares container only when set (otherwise Ares' own defaults apply):
+# ARES_DEFAULT_MODEL, ARES_DEFAULT_MAX_TOKENS, ARES_DOCS_{ASK,COMPLETE,REVIEW}_{MODEL,MAX_TOKENS},
+# CLIO_MODEL, CLIO_MAX_TOKENS, CLIO_MODEL_PRICES, CLIO_RETRY_WAIT_SECONDS, CLIO_QUEUE_SIZE, CLIO_CONCURRENCY,
+# CLIO_ASK_BEFORE_CHARS, CLIO_ASK_AFTER_CHARS, CLIO_GROUNDING_MAX_SUBJECTS, CLIO_GROUNDING_MAX_KNOWLEDGE_CHARS.
+# Example: CLIO_MODEL=claude-sonnet-4-5   Then run `p4m up ares` to recreate the container.
 
 # Ares' own Gaia sign-in, needed for Clio (Docs Ask/Review) and search sync; without it ares logs
 # "Clio is off". Create it once in the local app: a Serviceclient of kind "ares", then copy its id and secret here.
@@ -259,6 +275,12 @@ def ares_setting_warnings(cfg: dict[str, str]) -> list[str]:
     if missing := missing_ares_client(cfg):
         found.append(ares_client_warning(missing))
     return found
+
+
+def ares_model_env(cfg: dict[str, str]) -> dict[str, str]:
+    """The Ares model settings p4m.env sets, as `${VAR}` references (the values may hold quotes, like the JSON of
+    CLIO_MODEL_PRICES); unset or empty ones are left out so Ares' own default applies."""
+    return {n: "${%s}" % n for n in ARES_MODEL_SETTINGS if cfg.get(n)}
 
 
 def mnemosyne_env() -> dict[str, str]:
@@ -683,7 +705,7 @@ services:
       context: .
     image: p4m/ares:dev
     environment:
-{_env_yaml("ares", {"WATCHFILES_FORCE_POLLING": 'true' if poll else 'false'})}
+{_env_yaml("ares", {"WATCHFILES_FORCE_POLLING": 'true' if poll else 'false', **ares_model_env(cfg)})}
     healthcheck:
       # repo healthcheck uses curl (not in python:slim) against /health (no such route)
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs', timeout=5)"]

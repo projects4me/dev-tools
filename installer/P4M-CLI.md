@@ -89,6 +89,12 @@ the docker network; ares also needs its own Gaia sign-in, which you create once:
 1. In the local app, create a Serviceclient of kind `ares`.
 2. Put its id and secret in `p4m.env` as `GAIA_CLIENT_ID` and `GAIA_CLIENT_SECRET`, then `p4m up ares`.
 
+Ares' model and limit settings go in `p4m.env` too: `ARES_DEFAULT_MODEL`, `ARES_DEFAULT_MAX_TOKENS`,
+`ARES_DOCS_{ASK,COMPLETE,REVIEW}_{MODEL,MAX_TOKENS}`, `CLIO_MODEL`, `CLIO_MAX_TOKENS`, `CLIO_MODEL_PRICES`,
+`CLIO_RETRY_WAIT_SECONDS`, `CLIO_QUEUE_SIZE`, `CLIO_CONCURRENCY`, `CLIO_ASK_BEFORE_CHARS`, `CLIO_ASK_AFTER_CHARS`,
+`CLIO_GROUNDING_MAX_SUBJECTS` and `CLIO_GROUNDING_MAX_KNOWLEDGE_CHARS`. p4m passes each one that is set to the ares
+container (then `p4m up ares`) and leaves the unset ones out, so Ares' own default applies.
+
 Until both are set, `p4m up` and `p4m doctor` warn, and ares logs "Clio is off" (search sync stays off too).
 Clio results are grounded only when Mnemosyne runs (`p4m up mnemosyne`) with a repository credential and a
 finished index; otherwise Ares marks them ungrounded.
