@@ -13,6 +13,7 @@ Guide still apply. This file is a basic start and is expected to evolve: when yo
 | `agamemnon/`, `nestor/`, `sim/` | the orchestrator agent, the idea-brainstorming UI, stand-ins for Gaia/Hermes ideas |
 | `odysseus/` | git and `gh` as Agent Odysseus |
 | `gaia-mcp/` | MCP server and client for the Projects4Me tracker |
+| `mnemosyne-mcp/` | stdio MCP bridge to Mnemosyne, a fresh Gaia token per request |
 
 Each folder has its own README; read the one for the tool you change.
 

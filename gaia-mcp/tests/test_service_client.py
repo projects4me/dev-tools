@@ -126,6 +126,11 @@ class SignInAndRotationTest(unittest.TestCase):
         self.g.expires_at = 0
         self.assertEqual("tok-2", self.g.token())
 
+    def test_a_forgotten_token_is_replaced_by_a_new_grant(self):
+        self.g.token()
+        self.g.forget_token()
+        self.assertEqual("tok-2", self.g.token())
+
     def test_rotation_returns_the_new_secret_once_and_it_signs_in(self):
         rotated = service_client.rotate_secret(self.g, "sc-e-1")
         self.assertEqual({"clientId": "svc-e-1", "clientSecret": "secret-2",
