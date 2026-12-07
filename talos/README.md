@@ -26,7 +26,6 @@ dev-tools/talos/talos runs [--issue 3714] [--limit 50]     # per-run stats (issu
 dev-tools/talos/talos reset odysseus 3714 [--model]        # after a manual look: fresh iteration allowance
 dev-tools/talos/talos clean 3714 [--force]                 # issue finished: remove its .runs/issue-N workspace
 dev-tools/talos/talos gc [--dry-run]                       # remove finished issues' workspaces and their p4m test containers, then the Prometheus test images and node_modules volumes no container uses (that prune only on a full gc, not the per-issue one) (also when `talos run` starts and when an issue turns done; a closed issue is removed even with uncommitted changes, the test containers go even when the workspace stays)
-dev-tools/talos/talos deps migrate [--dry-run]            # one-off: "Depends on" lines on open issues become Gaia blocks links; --dry-run lists the proposed links and every reference that can't be linked (not found, not visible, the issue itself), writing nothing; a link Gaia refuses (cycle, other workspace) is reported, not retried; descriptions are not changed
 python -m unittest discover -s dev-tools/talos/tests       # unit tests (from dev-tools/talos: -s tests)
 ```
 
@@ -408,7 +407,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `builtinTools`, `deniedTools` | `claude --tools` (only these built-in tools are loaded, which keeps the fixed context small) and `--disallowedTools` |
 | `env` | extra environment for the Claude process (not `GAIA_*`: the credentials come from `gaiaEnv`). Odysseus sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`: subagents and commands run in the foreground, so no turns go to waiting and no late task notification arrives after the outcome |
 | `resumeMaxIdleMinutes` | resume a session only if its last run ended this recently (0 = always; default 55) |
-| `dependencyDoneStatuses` | statuses a blocking issue (a Gaia `blocks` link source; old "Depends on" lines still count) must be in before the dependent issue starts (case-insensitive; default `["done", "closed"]`) |
+| `dependencyDoneStatuses` | statuses a blocking issue (a Gaia `blocks` link source) must be in before the dependent issue starts (case-insensitive; default `["done", "closed"]`) |
 | | Dependency gating survives restarts: the held issues (`dependency_holds` in talos.db) are loaded at start and re-checked on reconcile; an issue the worker itself held skips the last-modifier check, one Talos has never seen does not |
 | `maxParallel` | worker threads: issues run at once, each in its own workspace and test slot (default 1) |
 | `maxParallelByRepo`, `maxParallelByModel` | caps on runs at once per repo and per model (model default `{"opus": 1}`) |
@@ -476,8 +475,8 @@ Prometheus ─▶ Gaia ─publish─▶ Hermes ─idea.message.created───�
   `estimateHours` (required in the plan block) is logged as its Gaia estimate right after it is created; an
   estimate Gaia refuses is listed in the idea to enter by hand. Once all exist,
   each dependency (a plan key or an existing ref) gets a `blocks` link to its dependent issue (a link that exists
-  already counts as done); a link Gaia refuses for another reason (e.g. different workspaces) becomes a
-  "Depends on:" line on the dependent and is named in the idea message. The agent is told
+  already counts as done); a link Gaia refuses for another reason (e.g. different workspaces) is
+  named in the idea message and in a comment on the dependent (no description text), for a person to link by hand. The agent is told
   the numbers at the start of its next turn.
 - **One job at a time** per agent (lib/ideas/worker.py); after each (re)connect it reconciles, per project:
   messages not followed by the agent's reply get a turn (so a Talos restarted mid-turn answers), and plans left
@@ -552,8 +551,8 @@ and is `enabled: false` until the engineer turns it on.
     worker was its last modifier (the reviewer hasn't touched it since the handback), its `handoff_reason` is in
     `autoRetryReasons` and `auto_retries` is below `maxAutoRetries` (2). For `branch_checked_out` it waits until
     `workspaces.branch_holder()` finds the branch checked out in no other folder; that checkout is never touched.
-  - *Stranded*: assigned to the worker already, status new or pending, every blocking issue done (blocked by links, or old "Depends on" lines), and the worker has shown no sign of it (no run in flight, nothing started, ended, handed back, assigned to it or changed in Gaia) for `strandedMinutes` (15). It is given back through the assignee (via the first owner, since Gaia reports no change for the same assignee), as the `aga retry` path assigns it, with the comment "picked up a stranded issue". Issues held by Agamemnon, in triage or in review are never stranded (they are not assigned to the worker). Stranded issues hold no slot until given back; at most the free slots are given back per sweep, after restarts and before new issues. The sweep note (shown by `talos status`) lists the ones that had to wait for a slot.
-  - *New*: status new, unassigned or assigned to an owner, not an epic, every blocking issue done (blocked by links, or old "Depends on" lines).
+  - *Stranded*: assigned to the worker already, status new or pending, every blocking issue done (blocked by links), and the worker has shown no sign of it (no run in flight, nothing started, ended, handed back, assigned to it or changed in Gaia) for `strandedMinutes` (15). It is given back through the assignee (via the first owner, since Gaia reports no change for the same assignee), as the `aga retry` path assigns it, with the comment "picked up a stranded issue". Issues held by Agamemnon, in triage or in review are never stranded (they are not assigned to the worker). Stranded issues hold no slot until given back; at most the free slots are given back per sweep, after restarts and before new issues. The sweep note (shown by `talos status`) lists the ones that had to wait for a slot.
+  - *New*: status new, unassigned or assigned to an owner, not an epic, every blocking issue done (blocked by links).
   - *Overlap hold* (`lib/orchestrator/overlap.py`, new issues only): an issue whose predicted files overlap an issue
     in flight in the same repo waits for it. In flight means assigned to the worker or to one of the `owners`, in the
     worker's milestones, started and not done, wont_fix or parked (status in `overlapParkedStatuses`, default
@@ -904,7 +903,6 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
-| `lib/dependency_migrate.py` | the one-off `deps migrate`: plan (read only) and apply the blocks links for "Depends on" lines; removed with `parse_dependencies` (adt-5456) |
 | `lib/tracker.py` | Gaia as one agent, through the `gaia-mcp` client |
 | `lib/service_identity.py` | Talos as a runtime service client: enrollment (one process at a time), sign-in, weekly secret rotation, the `talos run` keeper |
 | `lib/service_credential.py` | the service credential file: atomic write, owner-only permissions (chmod / icacls) |

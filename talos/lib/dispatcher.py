@@ -75,7 +75,7 @@ class Dispatcher:
             start=lambda: log(docker_engine.describe(docker_engine.for_agent(agent, "start")), agent.name),
             on_change=self._write_docker_hold, free=docker_free,
             pause_one=docker_pause, resume=docker_resume, max_containers=agent.docker_max_test_containers, log=lambda text: log(text, agent.name))
-        self._deps = DependencyGate(agent.dependency_done_statuses, agent.name)   # issues waiting on "Depends on" issues
+        self._deps = DependencyGate(agent.dependency_done_statuses, agent.name)   # issues waiting on their blocking issues
         self._releases = queue.Queue()      # changed issue numbers (None = unknown) for the release worker
         # hands on a shipped PR; merge_route(issue) names an orchestrator that merges the issue's milestone itself
         # (or None: the reviewer)
@@ -403,7 +403,7 @@ class Dispatcher:
             try:
                 self._comment(number, f"{self.agent.display_name}: {decision.reason}",
                               "<p>This issue is blocked by " + ", ".join(f"#{n}" for n in decision.waiting_on) +
-                              " (a blocks link, or an old \"Depends on\" line), which is not done yet. Talos will start it once that is done; nothing is "
+                              " (a blocks link), which is not done yet. Talos will start it once that is done; nothing is "
                               "needed from you.</p>", escaped=True)
             except TalosError as e:
                 log(f"#{number} waiting comment failed: {e}", self.agent.name)

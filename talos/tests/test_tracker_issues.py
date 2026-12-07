@@ -75,11 +75,13 @@ class DependsOnTest(unittest.TestCase):
     def test_links_only(self):
         self.assertEqual(self.issue("", [9, 7]), [7, 9])
 
-    def test_lines_only(self):
-        self.assertEqual(self.issue(self.LINE, []), [11, 12])
+    def test_description_text_is_not_a_dependency(self):
+        self.assertEqual(self.issue(self.LINE, []), [])
+        self.assertEqual(self.issue("<p>it depends on the actor's role permissions (D-064)</p>", []), [])
+        self.assertEqual(self.issue("<p>Depends on: #4160</p>", []), [])
 
-    def test_both_deduplicated(self):
-        self.assertEqual(self.issue(self.LINE, [12, 3]), [3, 11, 12])
+    def test_links_win_over_description_text(self):
+        self.assertEqual(self.issue(self.LINE, [12, 3]), [3, 12])
 
     def test_none(self):
         self.assertEqual(self.issue("", []), [])
@@ -88,7 +90,7 @@ class DependsOnTest(unittest.TestCase):
         gaia = StubGaia([{"id": "m1", "name": "aga-v1"}],
                         [row(5, "new", "aga-v1", self.LINE), row(6, "new", "aga-v1")], blockers={5: [12, 2]})
         issues = Tracker(SimpleNamespace(name="a"), gaia=gaia, env={}).issues_in("A Gaia", "aga-")
-        self.assertEqual([i["dependsOn"] for i in issues], [[2, 11, 12], []])
+        self.assertEqual([i["dependsOn"] for i in issues], [[2, 12], []])
         self.assertEqual(gaia.blocker_calls, 1)
 
 

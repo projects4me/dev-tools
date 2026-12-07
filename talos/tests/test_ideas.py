@@ -560,6 +560,7 @@ class FakeTracker:
     def __init__(self, fail_on=None):
         self.created, self.fail_on, self.next, self.milestones, self.attached = [], fail_on, 5000, [], []
         self.links, self.refuse, self.appended, self.estimates = [], {}, [], []
+        self.comments = []
         self.estimate_fails = False
 
     def create_issue(self, project, subject, description, type_, priority, complexity, assignee, milestone):
@@ -581,6 +582,9 @@ class FakeTracker:
 
     def append_description(self, number, text):
         self.appended.append((number, text))
+
+    def comment(self, number, title, body):
+        self.comments.append((number, title, body))
 
     def log_estimate(self, number, hours, description):
         if self.estimate_fails:
@@ -677,13 +681,14 @@ class IdeasFlowTest(TempDb):
         self.worker.handle(("approve", 7, plan_id))
         return plan_id
 
-    def test_a_refused_link_falls_back_to_a_depends_on_line(self):
+    def test_a_refused_link_is_reported_not_written_to_the_description(self):
         self.tracker.refuse[(5001, 5002)] = "Issues are in different workspaces"
         self.approve(issue("ui", "A Prometheus", ["api"]), issue("api"))
         self.assertEqual(self.tracker.links, [])
-        self.assertEqual(self.tracker.appended, [(5002, "<p><strong>Depends on:</strong> agaia-5001</p>")])
+        self.assertEqual(self.tracker.appended, [])
+        self.assertEqual([(n, t) for n, t, _ in self.tracker.comments], [(5002, "Dependency not linked")])
         said = [m["body"] for m in self.client.messages if m["role"] == "system"][-1]
-        self.assertIn("Linked 0, fell back to a Depends on line for: aprom-5002 (on agaia-5001)", said)
+        self.assertIn("Linked 0, Gaia refused these links, link them by hand: aprom-5002 (on agaia-5001)", said)
 
     def test_a_link_that_exists_already_counts_as_done(self):
         self.tracker.refuse[(5001, 5002)] = "This link already exists"

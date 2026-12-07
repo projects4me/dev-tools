@@ -349,4 +349,4 @@ class Orchestrator:
                     f"back for a mechanical reason (<code>{reason}</code>), not a question. There is nothing new "
                     f"from the reviewer; continue the work where it stopped.</p>")
         return (f"<p>Next ready issue in milestone {milestone}: status new, priority "
-                f"{html.escape(str(issue.get('priority') or '-'))}, and every issue blocking it (blocks link or old \"Depends on\" line) is done.</p>")
+                f"{html.escape(str(issue.get('priority') or '-'))}, and every issue blocking it (blocks link) is done.</p>")

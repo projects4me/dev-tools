@@ -15,7 +15,7 @@ import urllib.request
 from datetime import datetime
 
 from lib import repo_sync_timer
-from lib import container, db, delegated_tokens, dependency_migrate, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
+from lib import container, db, delegated_tokens, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
 from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
@@ -626,18 +626,6 @@ def cmd_check(args):
     return 0 if ok else 1
 
 
-def cmd_deps_migrate(args):
-    """One-off: turn "Depends on" lines on open issues into Gaia blocks links (--dry-run only reports)."""
-    tracker = Tracker(load_agents(args.agent)[0])
-    result = dependency_migrate.plan(tracker)
-    if args.dry_run:
-        print(dependency_migrate.report(result))
-        return 0
-    created, refused = dependency_migrate.apply(tracker, result)
-    print(dependency_migrate.report(result, refused, created))
-    return 1 if refused else 0
-
-
 def cmd_enroll(args):
     """Enroll Talos in Gaia as a runtime service client (no-op when it already holds a credential)."""
     identity = service_identity.ServiceIdentity.from_settings(settings())
@@ -719,13 +707,6 @@ def build_parser():
     sp = sub.add_parser("agents", help="list registered agents")
     sp.add_argument("--agent")
     sp.set_defaults(func=cmd_agents)
-
-    sp = sub.add_parser("deps", help="dependency tools")
-    deps = sp.add_subparsers(dest="deps_command", required=True)
-    sp = deps.add_parser("migrate", help="one-off: \"Depends on\" lines on open issues become Gaia blocks links")
-    sp.add_argument("--dry-run", action="store_true", help="only list the proposed links and what can't be linked")
-    sp.add_argument("--agent", help="the agent whose Gaia access reads and links (default: the first)")
-    sp.set_defaults(func=cmd_deps_migrate)
 
     sp = sub.add_parser("check", help="preflight checks")
     sp.add_argument("--agent")

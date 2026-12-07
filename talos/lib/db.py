@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS overlap_holds (
     checked_at          TEXT,                   -- the latest sweep that found the overlap
     PRIMARY KEY (agent, issue)
 );
-CREATE TABLE IF NOT EXISTS dependency_holds (   -- issues waiting on "Depends on" issues; survives a restart
+CREATE TABLE IF NOT EXISTS dependency_holds (   -- issues waiting on blocking issues; survives a restart
     agent               TEXT    NOT NULL,
     issue               INTEGER NOT NULL,
     dependencies        TEXT,                   -- JSON list of issue numbers
