@@ -70,7 +70,7 @@ class Approval:
                     f"({also})", self.agent.name)
             return refs
         try:
-            linked, fallbacks = self._link(issues, refs)
+            linked, refused = self._link(issues, refs)
         except Exception as e:                                # Gaia unreachable: approving again links the rest
             self.client.set_plan_status(plan_id, "failed", error=str(e))
             self.client.post(idea_id, "system", f"Created the issues but linking them stopped: {e}. "
@@ -78,16 +78,17 @@ class Approval:
             return refs
         self.client.set_plan_status(plan_id, "created")
         self.client.mark_created(idea_id)
-        self._tell(idea, plan, refs, linked=linked, fallbacks=fallbacks)
+        self._tell(idea, plan, refs, linked=linked, refused=refused)
         self._tell_misses(idea_id, "screens could not be attached (attach them by hand)", unattached)
         self._tell_misses(idea_id, "estimates could not be logged (enter them by hand)", unestimated)
         return refs
 
     def _link(self, issues, refs):
         """A blocks link from each dependency to its dependent, once every issue exists. A link that exists already
-        (approving again) counts as done; any other refusal puts the old "Depends on" line on the dependent instead.
-        Returns (links made or already there, [(dependent ref, dependency ref)] that fell back to the line)."""
-        linked, fallbacks = 0, []
+        (approving again) counts as done; any other refusal is reported (a comment on the dependent, the idea chat) so a
+        person links the pair by hand; no description text is written. Returns (links made or already there,
+        [(dependent ref, dependency ref)] that Gaia refused)."""
+        linked, refused = 0, []
         for issue in issues:
             for dep in issue["dependsOn"]:
                 source, target = refs.get(dep, dep), refs[issue["key"]]
@@ -95,13 +96,14 @@ class Approval:
                     self.tracker.link_issues(self._number(source), self._number(target), "blocks")
                 except LinkRefused as e:
                     if not DUPLICATE.search(str(e)):
-                        self.tracker.append_description(self._number(target),
-                                                        f"<p><strong>Depends on:</strong> {html.escape(source)}</p>")
-                        fallbacks.append((target, source))
-                        log(f"link {source} blocks {target} refused ({e}); wrote a Depends on line", self.agent.name)
+                        self.tracker.comment(self._number(target), "Dependency not linked",
+                                             f"<p>Gaia refused the link {html.escape(source)} blocks {html.escape(target)} "
+                                             f"({html.escape(str(e))}). Link them by hand.</p>")
+                        refused.append((target, source))
+                        log(f"link {source} blocks {target} refused ({e}); reported, not linked", self.agent.name)
                         continue
                 linked += 1
-        return linked, fallbacks
+        return linked, refused
 
     @staticmethod
     def _number(ref):
@@ -164,7 +166,7 @@ class Approval:
             line += f"<p><strong>Screens:</strong> {', '.join(f'{k}.png' for k in shots)}</p>"
         return issue["description"].strip() + line
 
-    def _tell(self, idea, plan, refs, failed=None, linked=0, fallbacks=()):
+    def _tell(self, idea, plan, refs, failed=None, linked=0, refused=()):
         """A line in the idea for the engineer, and a note the agent gets at the start of its next turn."""
         home = self._home(idea)
         project = {i["key"]: i["project"] for i in plan["body"]["issues"]}
@@ -179,10 +181,10 @@ class Approval:
             note = f"The engineer approved plan v{plan['version']}; creating it stopped ({failed}). Created: {listed}."
         else:
             chat = f"Created {len(refs)} issue(s) from plan v{plan['version']}: {listed}."
-            if linked or fallbacks:
+            if linked or refused:
                 chat += f" Linked {linked}"
-                if fallbacks:
-                    chat += ", fell back to a Depends on line for: " + ", ".join(f"{t} (on {s})" for t, s in fallbacks)
+                if refused:
+                    chat += ", Gaia refused these links, link them by hand: " + ", ".join(f"{t} (on {s})" for t, s in refused)
                 chat += "."
             note = f"The engineer approved plan v{plan['version']} and these issues were created: {listed}."
         self.client.post(idea["id"], "system", chat)

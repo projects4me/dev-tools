@@ -9,7 +9,6 @@ import threading
 import time
 from pathlib import Path
 
-from .dependency_gate import parse_dependencies
 from .config import GAIA_MCP, TalosError
 
 sys.path.insert(0, str(GAIA_MCP))
@@ -125,9 +124,8 @@ class Tracker:
 
     @staticmethod
     def _with_blockers(fields, blockers):
-        """The fields with dependsOn = the blocks-link sources plus the "Depends on" lines already in it (issues
-        made before links stay gated), sorted and unique."""
-        numbers = {int(n) for n in blockers or [] if n is not None} | set(fields["dependsOn"])
+        """The fields with dependsOn = the blocks-link sources, sorted and unique. Descriptions are never read."""
+        numbers = {int(n) for n in blockers or [] if n is not None}
         return {**fields, "dependsOn": sorted(numbers)}
 
     def issues_in(self, project, milestone_prefix, skip_statuses=()):
@@ -160,35 +158,8 @@ class Tracker:
             "project": (i.get("project") or {}).get("name"),
             "milestone": (i.get("issuemilestone") or {}).get("name"),
             "complexity": gaia_mcp.read_complexity(i.get("description")),
-            "dependsOn": parse_dependencies(i.get("description")),
+            "dependsOn": [],
         }
-
-    def open_issues(self):
-        """Every issue in the projects this agent sees, as {number, project, status, description} (the caller drops
-        the finished ones, so an issue without a status row is kept); for the one-off dependency migration."""
-        out = []
-        for p in self._call(self.gaia.projects):
-            rows = self._call(self.gaia.find, "issue",
-                              f"(Issue.projectId : {p['id']})",
-                              rels="issuestatus", limit=-1)
-            out.extend({"number": int(r["issueNumber"]), "project": p.get("name"),
-                        "status": (r.get("issuestatus") or {}).get("name") or r.get("status"),
-                        "description": r.get("description")}
-                       for r in rows if r.get("issueNumber") and not self.gaia.is_deleted(r))
-        return out
-
-    def blocks_links(self):
-        """{target issue number: {source numbers}} for the blocks links of every project this agent sees."""
-        out = {}
-        for p in self._call(self.gaia.projects):
-            for target, sources in self._call(self.gaia.blockers_in_project, p["id"]).items():
-                out.setdefault(target, set()).update(sources)
-        return out
-
-    def issue_exists(self, number):
-        """Whether the issue is visible to this agent; Gaia being unreachable raises TalosError, not False."""
-        rows = self._call(self.gaia.find, "issue", f"(Issue.issueNumber : {int(number)})", rels="", limit=-1)
-        return any(not self.gaia.is_deleted(r) for r in rows)
 
     def link_issues(self, source, target, link_type):
         """Link two issues (`source` blocks / relates / splits `target`). Gaia's refusal (a cycle, a duplicate, another

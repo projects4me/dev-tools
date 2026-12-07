@@ -99,7 +99,7 @@ class Agent:
     enabled: bool = True
     pickup_status: str = None           # status set when Talos starts work on an issue (None = leave it)
     resume_max_idle_minutes: int = 55   # resume a session only if its last run ended this recently (0 = always)
-    dependency_done_statuses: tuple = ("done", "closed")   # statuses a "Depends on" issue must be in (any case)
+    dependency_done_statuses: tuple = ("done", "closed")   # statuses a blocking issue must be in (any case)
     max_turns: int = 0                  # turns per run before Claude stops and the issue goes back (0 = no limit)
     limit_comment_hours: float = 1.0    # comment on the issue when a Claude usage-limit pause lasts longer than this
     kind: str = "issues"                # "issues": works assigned issues; "ideas": brainstorms ideas (Gaia, or the sim);

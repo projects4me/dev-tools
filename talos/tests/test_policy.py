@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib.dependency_gate import parse_dependencies, unmet_dependencies  # noqa: E402
+from lib.dependency_gate import unmet_dependencies  # noqa: E402
 from lib import policy, runner  # noqa: E402
 from lib.tracker import gaia_mcp  # noqa: E402
 from lib.registry import Action, Agent  # noqa: E402
@@ -358,23 +358,6 @@ class LimitTest(unittest.TestCase):
 
 
 class DependencyTest(unittest.TestCase):
-    def test_parses_depends_on_lines(self):
-        self.assertEqual(parse_dependencies("<p>Scope</p><p>Depends on: #4160, #4159 and #4160</p>"),
-                         [4159, 4160])
-        self.assertEqual(parse_dependencies("a\ndepends on #12\nDepends on: #7"), [7, 12])
-
-    def test_parses_project_shortcode_references(self):
-        # Nestor's plan approval writes this form (ideas/approval.py)
-        self.assertEqual(parse_dependencies("<p>Scope</p><p><strong>Depends on:</strong> aprom-4160, adt-4061</p>"),
-                         [4061, 4160])
-        self.assertEqual(parse_dependencies("Depends on: AGAIA-12, #7 and aa-12"), [7, 12])
-        self.assertEqual(parse_dependencies("Depends on: aprom-4160\nSee adt-99 and #5 for background"), [4160])
-
-    def test_none_or_missing_means_no_dependencies(self):
-        self.assertEqual(parse_dependencies("Depends on: none\nComplexity: simple"), [])
-        self.assertEqual(parse_dependencies("Related to #5"), [])
-        self.assertEqual(parse_dependencies(None), [])
-
     def test_only_done_dependencies_are_met(self):
         statuses = {1: "in_review", 2: "done", 3: None, 4: "Closed"}
         self.assertEqual(unmet_dependencies([1, 2, 3, 4, 5], statuses), [1, 3, 5])
