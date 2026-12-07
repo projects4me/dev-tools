@@ -163,6 +163,33 @@ class Tracker:
             "dependsOn": parse_dependencies(i.get("description")),
         }
 
+    def open_issues(self):
+        """Every issue in the projects this agent sees, as {number, project, status, description} (the caller drops
+        the finished ones, so an issue without a status row is kept); for the one-off dependency migration."""
+        out = []
+        for p in self._call(self.gaia.projects):
+            rows = self._call(self.gaia.find, "issue",
+                              f"(Issue.projectId : {p['id']})",
+                              rels="issuestatus", limit=-1)
+            out.extend({"number": int(r["issueNumber"]), "project": p.get("name"),
+                        "status": (r.get("issuestatus") or {}).get("name") or r.get("status"),
+                        "description": r.get("description")}
+                       for r in rows if r.get("issueNumber") and not self.gaia.is_deleted(r))
+        return out
+
+    def blocks_links(self):
+        """{target issue number: {source numbers}} for the blocks links of every project this agent sees."""
+        out = {}
+        for p in self._call(self.gaia.projects):
+            for target, sources in self._call(self.gaia.blockers_in_project, p["id"]).items():
+                out.setdefault(target, set()).update(sources)
+        return out
+
+    def issue_exists(self, number):
+        """Whether the issue is visible to this agent; Gaia being unreachable raises TalosError, not False."""
+        rows = self._call(self.gaia.find, "issue", f"(Issue.issueNumber : {int(number)})", rels="", limit=-1)
+        return any(not self.gaia.is_deleted(r) for r in rows)
+
     def link_issues(self, source, target, link_type):
         """Link two issues (`source` blocks / relates / splits `target`). Gaia's refusal (a cycle, a duplicate, another
         workspace) raises LinkRefused with Gaia's message; Gaia being unreachable raises plain TalosError."""
