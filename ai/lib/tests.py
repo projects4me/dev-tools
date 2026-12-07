@@ -13,6 +13,7 @@
 import json
 import re
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -41,13 +42,13 @@ class SuiteResult:
     interrupted: bool = False    # killed mid-run (out of memory, container stopped): no verdict, run it again
 
 
-def _run_logged(name, cmd, cwd=WORKSPACE):
+def _run_logged(name, cmd, cwd=WORKSPACE, stdin=None):
     """Run cmd, writing its output to the log as it arrives (a hung run still leaves a readable log)."""
     STATE_DIR.mkdir(exist_ok=True)
     log = checkout_state_file(f"test-{name}", ".log")
     chunks = []
     with open(log, "w", encoding="utf-8") as f, subprocess.Popen(
-            cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cmd, cwd=cwd, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace", bufsize=1,
             start_new_session=(os.name != "nt")) as proc:   # own group, so kill_tree can killpg it
         try:
@@ -367,18 +368,38 @@ def _compose_down(base, src):
         pass
 
 
-def mnemosyne(src):
+def pytest_args(pytest_filter):
+    """pytest's arguments for a mnemosyne --filter, passed to pytest as they are (ValueError when it can't be parsed).
+    `/a|b/` is always the form talos/lib/agamemnon/tool.py `_filter` builds from failing test names (each re.escape'd):
+    those names, as node ids; so a path is written without a leading `/` (/code/tests/ is the name `code/tests`).
+    Anything else is shell words: paths relative to the repo, node ids, `-k expr`."""
+    if len(pytest_filter) > 2 and pytest_filter[0] == pytest_filter[-1] == "/":
+        names = re.findall(r"(?:\\.|[^\\|])+", pytest_filter[1:-1])     # \x pairs kept whole, so \| isn't a split
+        return [re.sub(r"\\(.)", r"\1", name) for name in names]
+    return shlex.split(pytest_filter)
+
+
+def mnemosyne(src, pytest_filter=None):
     """mnemosyne: the repo's docker-compose.test.yml under a project name unique to this run (parallel Talos
-    workspaces never share containers); the tests service's exit code is the result; always torn down with -v."""
+    workspaces never share containers); the tests service's exit code is the result; always torn down with -v.
+    `pytest_filter` (shell-style words: paths, node ids, -k expr) runs only `pytest` with them in the tests service,
+    instead of the image's whole check script; its depends_on still starts the db."""
     compose = Path(src) / "docker-compose.test.yml"
     if not compose.is_file():
         return SuiteResult("mnemosyne", f"mnemosyne: no docker-compose.test.yml in {src}: nothing to run", [],
                            STATE_DIR, 1)
     base = ["docker", "compose", "-p", f"mnemosyne-test-{uuid.uuid4().hex[:10]}", "-f", str(compose)]
+    if pytest_filter:
+        try:
+            words = pytest_args(pytest_filter)
+        except ValueError as e:
+            return SuiteResult("mnemosyne", f"mnemosyne: --filter {pytest_filter!r}: {e}", [], STATE_DIR, 2)
+        # -T: no pty, so no \r in the parsed names; --no-cov last, so the filter can't turn the coverage gate back on
+        cmd = base + ["run", "--rm", "--build", "-T", "tests", "pytest", "-rfE", *words, "--no-cov"]
+    else:
+        cmd = base + ["up", "--build", "--abort-on-container-exit", "--exit-code-from", "tests"]
     try:
-        code, out, log = _run_logged(f"mnemosyne{_tag(src)}",
-                                     base + ["up", "--build", "--abort-on-container-exit",
-                                             "--exit-code-from", "tests"], cwd=src)
+        code, out, log = _run_logged(f"mnemosyne{_tag(src)}", cmd, cwd=src, stdin=subprocess.DEVNULL)
     finally:
         _compose_down(base, src)
     return _pytest_result(out, log, code, "mnemosyne")
@@ -417,6 +438,9 @@ SUITES = {
     "dev-tools": ["unittest"],
 }
 
+# The suite an explicit --filter narrows, per repo; the other repos' suites always run whole, so --filter is refused.
+FILTER_SUITE = {"prometheus": "ember", "gaia": "api", "mnemosyne": "mnemosyne"}
+
 
 def run_suite(repo, suite, src, targets=None, slot=None):
     """One suite; `slot` (gaia only) runs it in that test slot instead of on the shared pr4m_test."""
@@ -427,7 +451,7 @@ def run_suite(repo, suite, src, targets=None, slot=None):
             "ember": lambda: ember(src, targets.get("ember")),
             "hermes": lambda: hermes(src),
             "deltos": lambda: deltos(src),
-            "mnemosyne": lambda: mnemosyne(src),
+            "mnemosyne": lambda: mnemosyne(src, targets.get("mnemosyne")),
             "pytest": lambda: ares(src),
             "unittest": lambda: devtools(src)}[suite]()
 
@@ -581,11 +605,14 @@ def cmd_test(args):
     src = repo_dir(repo)
     targets, notes = (targets_for(repo, src) if args.changed else ({}, []))
     if args.filter:
+        if repo not in FILTER_SUITE:
+            say(f"--filter: {repo}'s suites can't run a subset; run `ai test {repo}` without it")
+            return 2
         bad = bad_filter(args.filter)
         if bad:
             say(bad)
             return 2
-        targets = {"ember" if repo == "prometheus" else "api": args.filter}
+        targets = {FILTER_SUITE[repo]: args.filter}
         notes = [f"filter: {args.filter}"]
     for n in notes:
         say(n)
@@ -606,10 +633,15 @@ def _run_and_record(args, repo, src, targets, full, suites):
         fixture.write_bytes(committed)           # leave the tree as it was; the harness output is the bug
 
     sha = git(repo, "merge-base", "HEAD", f"origin/{base_branch(repo)}", check=False) or ""
-    base = baseline.load(repo, sha) if sha else {}
+    # A mnemosyne --filter run on a clean checkout of the base commit (Talos test-base) is not excused by that commit's
+    # own baseline: it asks whether the tests fail there.
+    on_base = bool(args.filter) and repo == "mnemosyne" and baseline.is_clean_base(repo, sha)
+    if on_base:
+        say("clean checkout of the base commit: its baseline is not applied (only config.json knownFailures)")
+    base = baseline.load(repo, sha) if sha and not on_base else {}
     suspects = [r.suite for r in runs
                 if r.suite != "lint" and set(r.failures) - known_failures(repo, r.suite) - set(base.get(r.suite, []))]
-    if suspects and sha and not args.no_baseline and repo != "dev-tools":
+    if suspects and sha and not on_base and not args.no_baseline and repo != "dev-tools":
         base = baseline.require(repo, sha, suspects, lambda suite, wt: run_suite(repo, suite, wt, slot=slot))
 
     ok, lines = True, []
