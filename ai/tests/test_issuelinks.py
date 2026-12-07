@@ -32,18 +32,10 @@ class LinesTest(unittest.TestCase):
         out = issuelinks.lines(links(blockedBy=[end(1, "done"), end(2, "in_progress")]))
         self.assertEqual(out, ["Blocked by: ! adt-2 [in_progress] S; adt-1 [done] S"])
 
-    def test_legacy_line_joins_blocked_by(self):
-        out = issuelinks.lines(links(), legacy=[4846])
-        self.assertEqual(out, ["Blocked by: #4846 (line)"])
-
     def test_cap_at_ten(self):
         out = issuelinks.lines(links(children=[end(n) for n in range(1, 14)]))
         self.assertTrue(out[0].endswith("… 3 more"))
         self.assertEqual(out[0].count("adt-"), 10)
-
-    def test_legacy_blockers_skip_self_and_real_links(self):
-        text = "Depends on #4846, blocked by #4850 and after #4801"
-        self.assertEqual(issuelinks.legacy_blockers(text, 4850, {4801}), [4846])
 
 
 class ReportTest(unittest.TestCase):

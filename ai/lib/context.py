@@ -109,14 +109,6 @@ def api_cases(repo, endpoint):
     return out
 
 
-def _linked_numbers(links):
-    """Issue numbers already shown as real links, so the legacy text scan doesn't repeat them."""
-    ends = []
-    for v in (links or {}).values():
-        ends += [v] if isinstance(v, dict) else v or []
-    return {e.get("issueNumber") for e in ends}
-
-
 def cmd_context(args):
     issue = tracker_call("get_issue", issue_number=args.issue)
     repo = args.repo or next((r for r, p in PROJECT_FOR_REPO.items() if p == issue["project"]), "gaia")
@@ -130,16 +122,8 @@ def cmd_context(args):
     say(f"#{issue['issueNumber']} [{issue['status']}] {issue['subject']}  (repo {repo})")
 
     say("\nlinks:")
-    links, why = issuelinks.fetch(args.issue)
-    legacy = issuelinks.legacy_blockers(text, args.issue, _linked_numbers(links))
-    for line in issuelinks.report(args.issue, legacy, fetcher=lambda n: (links, why)):
+    for line in issuelinks.report(args.issue):
         say(f"  {line}")
-    for n in legacy[:issuelinks.CAP]:
-        try:
-            d = tracker_call("get_issue", issue_number=n)
-            say(f"  #{n} [{d['status']}] {d['subject']}")
-        except Exception:
-            say(f"  #{n} (not visible)")
 
     if not found:
         say("\nno files resolved from the issue text; search with Grep for its key terms")
