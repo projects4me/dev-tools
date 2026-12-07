@@ -26,6 +26,7 @@ dev-tools/talos/talos runs [--issue 3714] [--limit 50]     # per-run stats (issu
 dev-tools/talos/talos reset odysseus 3714 [--model]        # after a manual look: fresh iteration allowance
 dev-tools/talos/talos clean 3714 [--force]                 # issue finished: remove its .runs/issue-N workspace
 dev-tools/talos/talos gc [--dry-run]                       # remove finished issues' workspaces and their p4m test containers, then the Prometheus test images and node_modules volumes no container uses (that prune only on a full gc, not the per-issue one) (also when `talos run` starts and when an issue turns done; a closed issue is removed even with uncommitted changes, the test containers go even when the workspace stays)
+dev-tools/talos/talos deps migrate [--dry-run]            # one-off: "Depends on" lines on open issues become Gaia blocks links; --dry-run lists the proposed links and every reference that can't be linked (not found, not visible, the issue itself), writing nothing; a link Gaia refuses (cycle, other workspace) is reported, not retried; descriptions are not changed
 python -m unittest discover -s dev-tools/talos/tests       # unit tests (from dev-tools/talos: -s tests)
 ```
 
@@ -903,6 +904,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
+| `lib/dependency_migrate.py` | the one-off `deps migrate`: plan (read only) and apply the blocks links for "Depends on" lines; removed with `parse_dependencies` (adt-5456) |
 | `lib/tracker.py` | Gaia as one agent, through the `gaia-mcp` client |
 | `lib/service_identity.py` | Talos as a runtime service client: enrollment (one process at a time), sign-in, weekly secret rotation, the `talos run` keeper |
 | `lib/service_credential.py` | the service credential file: atomic write, owner-only permissions (chmod / icacls) |
