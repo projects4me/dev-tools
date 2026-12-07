@@ -64,6 +64,14 @@ def load(repo, sha):
     return _commits(repo).get(sha, {})
 
 
+def is_clean_base(repo, sha):
+    """Whether the checkout is the base commit `sha` itself with no tracked change: its failures are the base's, so
+    its own baseline would excuse every one of them."""
+    if not sha or (git(repo, "rev-parse", "HEAD", check=False) or "") != sha:
+        return False
+    return not (git(repo, "status", "--porcelain", "--untracked-files=no", check=False) or "").strip()
+
+
 def save(repo, sha, suite, failures):
     """Records `suite`'s failures on `sha`, makes `sha` the newest commit and drops all but the newest
     KEEP_COMMITS. Callers hold the baseline lock."""

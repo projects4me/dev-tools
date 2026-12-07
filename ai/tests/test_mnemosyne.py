@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,125 @@ class MnemosyneRegistrationTest(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     tests.mnemosyne(d)
             down.assert_called_once()
+
+    def test_filter_runs_only_pytest_with_its_arguments_and_tears_down(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "docker-compose.test.yml").write_text("services: {}", encoding="utf-8")
+            with mock.patch.object(tests, "_run_logged", return_value=(0, "=== 3 passed in 0.2s ===\n", "log")) as run, \
+                    mock.patch.object(tests.subprocess, "run") as down:
+                r = tests.mnemosyne(d, 'tests/test_mcp_v2_integration.py -k "tools or refused"')
+            cmd = run.call_args.args[1]
+            self.assertEqual(cmd[cmd.index("run"):cmd.index("tests") + 1], ["run", "--rm", "--build", "-T", "tests"])
+            self.assertNotIn("up", cmd)
+            self.assertEqual(cmd[cmd.index("pytest"):],
+                             ["pytest", "-rfE", "tests/test_mcp_v2_integration.py", "-k", "tools or refused", "--no-cov"])
+            self.assertIs(run.call_args.kwargs["stdin"], tests.subprocess.DEVNULL)
+            self.assertEqual(down.call_args.args[0][-2:], ["down", "-v"])
+            self.assertEqual(down.call_args.args[0][:5], cmd[:5])      # the same compose project
+        self.assertEqual((r.rc, r.ran), (0, 3))
+
+    def test_slash_filter_is_always_escaped_test_names(self):
+        for names in (["tests/test_a.py::test_x[1-2]", "tests/test_b.py::test_y"],
+                      ["tests/test_a.py::test_x[a\\]", "tests/test_b.py::test_y[p|q]"],     # backslash, | in a name
+                      ["tests/test_a.py::test_x[hello world]"]):
+            self.assertEqual(tests.pytest_args("/" + "|".join(re.escape(n) for n in names) + "/"), names)
+
+    def test_other_filters_are_shell_words(self):
+        self.assertEqual(tests.pytest_args("tests/test_a.py"), ["tests/test_a.py"])
+        self.assertEqual(tests.pytest_args("tests/a.py::t tests/b.py"), ["tests/a.py::t", "tests/b.py"])
+        self.assertEqual(tests.pytest_args("-k 'a or b' tests/a.py::t"), ["-k", "a or b", "tests/a.py::t"])
+
+    def test_unparsable_filter_fails_without_running(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "docker-compose.test.yml").write_text("services: {}", encoding="utf-8")
+            with mock.patch.object(tests, "_run_logged") as run:
+                r = tests.mnemosyne(d, 'tests/a.py -k "open')
+        run.assert_not_called()
+        self.assertNotEqual(r.rc, 0)
+        self.assertIn("--filter", r.summary)
+
+    def test_run_suite_passes_the_mnemosyne_filter(self):
+        with mock.patch.object(tests, "mnemosyne", return_value="r") as m:
+            tests.run_suite("mnemosyne", "mnemosyne", "/src", {"mnemosyne": "tests/x.py"})
+        m.assert_called_once_with("/src", "tests/x.py")
+
+
+class FilterRefusalTest(unittest.TestCase):
+    def _args(self, repo, flt):
+        return mock.Mock(repo=repo, filter=flt, explain=None, case=None, suite=None, changed=False, no_baseline=False)
+
+    def test_filter_is_refused_for_repos_whose_suites_run_whole(self):
+        for repo in ("hermes", "ares", "deltos", "dev-tools"):
+            with mock.patch.object(tests, "require_matching_workspace"), mock.patch.object(tests, "announce_checkout"), \
+                    mock.patch.object(tests, "_run_and_record") as run, \
+                    mock.patch.object(tests, "say") as say:
+                self.assertEqual(tests.cmd_test(self._args(repo, "x")), 2, repo)
+            run.assert_not_called()
+            self.assertIn("can't run a subset", say.call_args.args[0])
+
+    def test_mnemosyne_filter_targets_its_suite_and_is_not_a_full_run(self):
+        with mock.patch.object(tests, "require_matching_workspace"), mock.patch.object(tests, "announce_checkout"), \
+                mock.patch.object(tests, "repo_dir", return_value="/src"), \
+                mock.patch.object(tests, "_run_and_record", return_value=0) as run, mock.patch.object(tests, "say"):
+            tests.cmd_test(self._args("mnemosyne", "tests/a.py"))
+        self.assertEqual(run.call_args.args[3:5], ({"mnemosyne": "tests/a.py"}, False))
+
+
+class CleanBaseTest(unittest.TestCase):
+    def _clean(self, head, status, sha="abc"):
+        answers = {"rev-parse": head, "status": status}
+        with mock.patch.object(tests.baseline, "git", side_effect=lambda repo, cmd, *a, **k: answers[cmd]):
+            return tests.baseline.is_clean_base("mnemosyne", sha)
+
+    def test_only_the_base_commit_with_no_tracked_change_is_the_clean_base(self):
+        self.assertTrue(self._clean("abc", ""))
+        self.assertFalse(self._clean("def", ""))                   # a branch with commits
+        self.assertFalse(self._clean("abc", " M app/x.py"))       # uncommitted work on the base
+        self.assertFalse(self._clean("abc", "", sha=""))           # no merge-base
+
+
+class ClassifyTest(unittest.TestCase):
+    """How _run_and_record classifies a failure: a filtered run on the clean base commit never reads or builds the
+    baseline, so a failure stays a failure; otherwise a stored baseline excuses it, with or without --no-baseline."""
+    FAILING = tests.SuiteResult("mnemosyne", "mnemosyne: 1 failed, 2 passed", ["tests/a.py::t"], "log", 1, 1, 3)
+
+    def _run(self, on_clean_base):
+        args = mock.Mock(slot=None, filter="tests/a.py::t", no_baseline=False)
+        with mock.patch.object(tests, "run_suite", return_value=self.FAILING), \
+                mock.patch.object(tests, "git", return_value="abc"), \
+                mock.patch.object(tests.baseline, "is_clean_base", return_value=on_clean_base), \
+                mock.patch.object(tests.baseline, "load", return_value={"mnemosyne": ["tests/a.py::t"]}) as load, \
+                mock.patch.object(tests.baseline, "require") as require, \
+                mock.patch.object(tests.results, "tree_fingerprint"), \
+                mock.patch.object(tests.results, "changed_since", return_value=False), \
+                mock.patch.object(tests.results, "record") as record, mock.patch.object(tests, "say"):
+            rc = tests._run_and_record(args, "mnemosyne", "/src", {"mnemosyne": "tests/a.py::t"}, False,
+                                       ["mnemosyne"])
+        return rc, load, require, record
+
+    def test_filtered_failure_on_the_clean_base_fails(self):
+        rc, load, require, record = self._run(on_clean_base=True)
+        self.assertEqual(rc, 1)
+        load.assert_not_called()
+        require.assert_not_called()
+        self.assertFalse(record.call_args.args[2])          # never a full run
+
+    def test_no_baseline_still_uses_a_stored_baseline(self):
+        args = mock.Mock(slot=None, filter=None, no_baseline=True)
+        with mock.patch.object(tests, "run_suite", return_value=self.FAILING), \
+                mock.patch.object(tests, "git", return_value="abc"), \
+                mock.patch.object(tests.baseline, "load", return_value={"mnemosyne": ["tests/a.py::t"]}), \
+                mock.patch.object(tests.baseline, "require") as require, \
+                mock.patch.object(tests.results, "tree_fingerprint"), \
+                mock.patch.object(tests.results, "changed_since", return_value=False), \
+                mock.patch.object(tests.results, "record"), mock.patch.object(tests, "say"):
+            self.assertEqual(tests._run_and_record(args, "mnemosyne", "/src", {}, True, ["mnemosyne"]), 0)
+        require.assert_not_called()
+
+    def test_filtered_failure_on_a_branch_known_on_the_base_passes(self):
+        rc, load, _, _ = self._run(on_clean_base=False)
+        self.assertEqual(rc, 0)
+        load.assert_called_once()
 
 
 if __name__ == "__main__":

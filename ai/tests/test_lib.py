@@ -773,7 +773,7 @@ class FixtureDriftTest(unittest.TestCase):
                     mock.patch.object(tests.results, "record"), \
                     mock.patch.object(tests, "git", return_value=""), \
                     mock.patch.object(tests, "known_failures", return_value=set()):
-                rc = tests._run_and_record(SimpleNamespace(no_baseline=True), "gaia", d, {}, True,
+                rc = tests._run_and_record(SimpleNamespace(no_baseline=True, filter=None), "gaia", d, {}, True,
                                            tests.SUITES["gaia"])
             return rc, "\n".join(out), fixture.read_text(encoding="utf-8")
 
