@@ -19,8 +19,20 @@ from .memory import settings as memory_settings
 from .config import CONTAINER_DIR, DEV_TOOLS, LOG_DIR, OUTCOME_SCHEMA, WORKSPACE, now_stamp
 
 
+def merge_settings(*parts):
+    """Claude settings dicts merged left to right; a nested dict merges key by key instead of being replaced."""
+    merged = {}
+    for part in parts:
+        for key, value in part.items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key] = merge_settings(merged[key], value)
+            else:
+                merged[key] = value
+    return merged
+
+
 def build_command(claude, agent, model, session_id=None, new_session_id=None, limits=None, mcp=None, memory=None,
-                  guard=None):
+                  guard=None, extra_settings=None):
     """The `claude -p` argv. Kept separate so it can be checked without running anything.
 
     The prompt is not part of it: a Windows command line holds ~32k characters and a review-round prompt can be
@@ -31,6 +43,8 @@ def build_command(claude, agent, model, session_id=None, new_session_id=None, li
     `mcp` is the agent's MCP config file (mcp.mcp_config); None = whatever the engineer registered.
     `memory` is the auto-memory folder the run shares with the workspace (memory.py); None = Claude's default.
     `guard` is the runtime copy the run must not change (runtime_hook.py); None = no hook.
+    `extra_settings` is the issue repo's `repoSettings` entry (config.json); merged into --settings, nested dicts
+    (e.g. env) merged key by key.
     """
     max_turns, max_budget = limits or (agent.max_turns, 0)
     with open(OUTCOME_SCHEMA, encoding="utf-8") as f:
@@ -54,7 +68,8 @@ def build_command(claude, agent, model, session_id=None, new_session_id=None, li
         cmd += ["--disallowedTools", *agent.denied_tools]
     if mcp:
         cmd += ["--strict-mcp-config", "--mcp-config", str(mcp)]
-    settings = {**(memory_settings(memory) if memory else {}), **(runtime_hook.settings(guard) if guard else {})}
+    settings = merge_settings(extra_settings or {}, memory_settings(memory) if memory else {},
+                              runtime_hook.settings(guard) if guard else {})
     if settings:
         cmd += ["--settings", json.dumps(settings, separators=(",", ":"))]
     if session_id:
