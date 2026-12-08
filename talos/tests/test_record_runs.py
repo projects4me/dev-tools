@@ -132,7 +132,7 @@ class DispatcherRecordTest(unittest.TestCase):
             return next(replies), Path("log.json")
 
         def fake_build(claude, agent, model, sid=None, new_session_id=None, limits=None, **kw):
-            self.builds.append({"agent": agent, "model": model, "resume": sid, "limits": limits})
+            self.builds.append({"claude": claude, "agent": agent, "model": model, "resume": sid, "limits": limits})
             return ["claude", "--model", model]
 
         agent = make_agent(max_parallel=2, test_slots=2)
@@ -156,6 +156,13 @@ class DispatcherRecordTest(unittest.TestCase):
         self.assertEqual((leases[0].issue, leases[0].repo, leases[0].slot), ("milestone:m-1", "", 0))
         self.assertEqual((run.outcome, run.comment, run.summary), ("done", "<p>done</p>", "done"))
         self.assertEqual((tracker.comments, tracker.handoffs, tracker.statuses), ([], [], []))
+
+    def test_it_names_claude_through_the_runner(self):
+        # The runner names the binary as it is now (ClaudeCli), as for issue runs (adt-5486).
+        with mock.patch.object(dispatcher_mod.runner.Runner, "claude_bin", return_value="/new/claude") as named:
+            self.run_record([result("done")])
+        named.assert_called_once_with("claude")
+        self.assertEqual(self.builds[0]["claude"], "/new/claude")
 
     def test_the_spec_agent_the_step_turn_cap_and_model_reach_claude(self):
         self.run_record([result("done")], model="opus", max_turns=12)

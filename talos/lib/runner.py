@@ -186,8 +186,8 @@ class Runner:
     resumable = True      # keeps sessions between runs; False = each run starts cold (the catch-up prompt)
 
     def claude_bin(self, host_claude):
-        """The claude binary to name in the argv."""
-        return host_claude
+        """The claude binary to name in the argv: the host's (a ClaudeCli or a path), as it is now."""
+        return os.fspath(host_claude)
 
     def mcp_config(self, host_mcp):
         """The MCP config file to name in the argv."""

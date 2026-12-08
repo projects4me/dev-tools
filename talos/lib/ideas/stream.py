@@ -146,6 +146,6 @@ class Launcher:
         self.claude, self.agent, self.env, self.mcp = claude, agent, env, mcp
 
     def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run"):
-        cmd = build_command(self.claude, self.agent, model, system_prompt, mcp=self.mcp, session_id=session_id,
-                            new_session_id=new_session_id)
+        cmd = build_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
+                            session_id=session_id, new_session_id=new_session_id)
         return Run(cmd, prompt, self.env, label)
