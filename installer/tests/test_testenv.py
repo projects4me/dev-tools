@@ -955,6 +955,66 @@ class PrometheusPrepareTest(unittest.TestCase):
         self.assertEqual([c[0] for c in calls], ["image"])
 
 
+class PrometheusReadyTest(unittest.TestCase):
+    """Whether a checkout's image and node_modules install exist: cheap, and never creates the volume."""
+
+    def ready(self, image=True, volume=True, stamp=VOLUME):
+        calls = []
+
+        def docker(*args, check=True, **kw):
+            calls.append(args)
+            if args[:2] == ("image", "inspect"):
+                return subprocess.CompletedProcess(args, 0 if image else 1, "", "")
+            if args[:2] == ("volume", "inspect"):
+                return subprocess.CompletedProcess(args, 0 if volume else 1, "", "")
+            return subprocess.CompletedProcess(args, 0, stamp + "\n", "")
+        with mock.patch.object(testenv, "prometheus_keys", return_value=(IMAGE, VOLUME)), \
+                mock.patch.object(testenv, "_docker", docker):
+            return testenv.prometheus_ready("."), [c[0] for c in calls]
+
+    def test_ready_when_the_volume_holds_its_install(self):
+        self.assertEqual(self.ready(), (True, ["image", "volume", "run"]))
+
+    def test_missing_image_is_not_ready_without_reading_the_volume(self):
+        self.assertEqual(self.ready(image=False), (False, ["image"]))
+
+    def test_missing_volume_is_not_ready_and_is_not_created_by_the_check(self):
+        self.assertEqual(self.ready(volume=False), (False, ["image", "volume"]))
+
+    def test_volume_without_a_valid_stamp_is_not_ready(self):
+        self.assertEqual(self.ready(stamp=""), (False, ["image", "volume", "run"]))
+
+
+class PrometheusPrepareCheckoutTest(unittest.TestCase):
+    """prepare_prometheus: the image and the install, under their locks (volume, then image), and no container."""
+
+    def prepare(self, built, installed):
+        with prepared(), mock.patch.object(testenv, "_docker") as docker:
+            testenv.build_image.return_value = built
+            testenv.install_deps.return_value = installed
+            result = testenv.prepare_prometheus("co")
+            testenv.build_image.assert_called_once_with("co", IMAGE)
+            testenv.install_deps.assert_called_once_with("co", IMAGE, VOLUME)
+            self.assertEqual([c.args[0] for c in testenv.preparing.call_args_list], [VOLUME])
+        docker.assert_not_called()          # build_image and install_deps make no container of their own here
+        return result
+
+    def test_ready_is_a_no_op(self):
+        self.assertEqual(self.prepare(False, False), (False, False))
+
+    def test_missing_image_builds_and_installs(self):
+        self.assertEqual(self.prepare(True, True), (True, True))
+
+    def test_missing_stamp_installs_only(self):
+        self.assertEqual(self.prepare(False, True), (False, True))
+
+    def test_a_failed_install_raises(self):
+        with prepared():
+            testenv.install_deps.side_effect = testenv.TestEnvError("npm install into v failed (exit 1)")
+            with self.assertRaisesRegex(testenv.TestEnvError, "npm install"):
+                testenv.prepare_prometheus("co")
+
+
 class PrometheusEnsureTest(unittest.TestCase):
     """The container is reused while it runs on the checkout's image and volume, and replaced when they change."""
 

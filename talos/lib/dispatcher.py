@@ -7,8 +7,10 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 
-from . import memory, policy, pr_handoff, pool, record_runs, runner, runtime_check, sessions, workspaces
+from . import (memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner, runtime_check, sessions,
+               workspaces)
 from .dependency_gate import DependencyGate
 from .registry import Action
 from .usage_pause import UsagePause
@@ -364,7 +366,8 @@ class Dispatcher:
         return outcome
 
     def _start(self, issue, repo, prompt, model, session_id, why, step=None):
-        """Prepare the issue's workspace, add the Gaia pack to a fresh session's prompt, and run."""
+        """Prepare the issue's workspace (and a Prometheus checkout's test deps), add the Gaia pack to a fresh session's
+        prompt, and run."""
         number = issue["number"]
         folder = workspace_error = None
         if not self.dry_run:                  # the workspace first: the pack is built from it
@@ -375,6 +378,9 @@ class Dispatcher:
             except workspaces.WorkspaceError as e:     # the run itself reports it as a failed run
                 log(f"#{number} workspace not ready before the run: {e}", self.agent.name)
                 workspace_error = str(e)
+        if folder and repo == prometheus_warmup.REPO:     # a cold test env would eat the agent's first `ai test`
+            prometheus_warmup.warm(number, Path(folder) / workspaces.REPO_PATH.get(repo, repo),
+                                   lambda text: log(text, self.agent.name))
         if repo == "gaia" and not session_id:     # a resumed session already has it
             prompt = policy.with_pack(prompt, runner.gaia_pack(number, folder))
         return self._run(issue, prompt, model, session_id, why=why, repo=repo, workspace_error=workspace_error,

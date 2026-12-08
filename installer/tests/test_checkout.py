@@ -42,6 +42,11 @@ class TestCheckoutTest(unittest.TestCase):
         with mock.patch.dict("os.environ", {"P4M_WORKSPACE": str(self.run_ws)}), mock.patch.object(p4m, "info"):
             self.assertEqual(p4m._test_checkout(argparse.Namespace(src=str(other)), "gaia"), other.resolve())
 
+    def test_says_it_tests_the_checkout(self):
+        with mock.patch.dict("os.environ", {"P4M_WORKSPACE": str(self.run_ws)}), mock.patch.object(p4m, "info") as say:
+            p4m._test_checkout(argparse.Namespace(src=None), "gaia")
+        self.assertTrue(say.call_args.args[0].startswith("testing the gaia checkout"))
+
     def test_missing_checkout_fails_clearly(self):
         with mock.patch.dict("os.environ", {"P4M_WORKSPACE": str(self.run_ws)}), mock.patch.object(p4m, "info"):
             with self.assertRaises(p4m.P4MError):

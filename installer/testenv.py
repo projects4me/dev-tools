@@ -803,6 +803,27 @@ def install_deps(checkout, image, volume):
     return prometheus_deps.PrometheusDepsInstaller(checkout, image, volume, _docker, LOCK_WAIT).install()
 
 
+def prometheus_ready(checkout):
+    """Whether the checkout's test image exists and its node_modules volume holds a finished install, so a test
+    container needs no cold build or install. Cheap: an image and a volume inspect, then one `docker run --rm`
+    reading the stamp; a missing volume is not created by the check. Raises TestEnvError (no Dockerfile, docker)."""
+    image, volume = prometheus_keys(checkout)
+    return (image_exists(image) and _docker("volume", "inspect", volume, check=False).returncode == 0
+            and deps_stamp(image, volume) == volume)
+
+
+def prepare_prometheus(checkout):
+    """Build the checkout's test image and install its node_modules volume, as ensure() would (volume lock, then
+    the image's inside build_image), but make no container. Returns (built, installed): (False, False) when both
+    were ready. Best effort: the locks are released on return, so a prune (`p4m test clean`, `talos gc`) before the
+    first test container uses them can remove them again, and that run then builds and installs itself."""
+    image, volume = prometheus_keys(checkout)
+    with preparing(volume):
+        built = build_image(checkout, image)
+        installed = install_deps(checkout, image, volume)
+    return built, installed
+
+
 def _labelled(what):
     """Names of the Prometheus test images ("image") or node_modules volumes ("deps")."""
     if what == "image":

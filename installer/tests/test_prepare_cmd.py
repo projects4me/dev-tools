@@ -1,0 +1,101 @@
+"""Unit tests for `p4m test prepare prometheus`. Run: python -m unittest discover -s tests"""
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import p4m  # noqa: E402
+import testenv  # noqa: E402
+
+
+class PrepareCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.checkout = Path(self.dir.name) / "prometheus"
+        (self.checkout / ".git").mkdir(parents=True)
+        for name, value in (("ensure_docker", mock.Mock()), ("migrate_legacy_layout", mock.Mock())):
+            p = mock.patch.object(p4m, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_prepare(self, prepare, *extra):
+        out = io.StringIO()
+        with mock.patch.object(testenv, "prepare_prometheus", prepare), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            code = p4m.main(["test", "prepare", "prometheus", *extra])
+        return code, out.getvalue()
+
+    def test_ready_is_a_no_op(self):
+        prepare = mock.Mock(return_value=(False, False))
+        code, out = self.run_prepare(prepare, "--checkout", str(self.checkout))
+        self.assertEqual(code, 0)
+        prepare.assert_called_once_with(self.checkout.resolve())
+        self.assertIn("already ready", out)
+        self.assertIn(f"preparing the prometheus checkout {self.checkout.resolve()}", out)
+        self.assertNotIn("testing", out)
+
+    def test_missing_image_reports_build_and_install(self):
+        code, out = self.run_prepare(mock.Mock(return_value=(True, True)), "--checkout", str(self.checkout))
+        self.assertEqual(code, 0)
+        self.assertIn("built the test image", out)
+        self.assertIn("installed node_modules", out)
+
+    def test_missing_stamp_reports_install_only(self):
+        code, out = self.run_prepare(mock.Mock(return_value=(False, True)), "--checkout", str(self.checkout))
+        self.assertEqual(code, 0)
+        self.assertNotIn("built the test image", out)
+        self.assertIn("installed node_modules", out)
+
+    def test_failure_is_a_clear_error_and_exit_1(self):
+        failing = mock.Mock(side_effect=testenv.TestEnvError("npm install into v failed (exit 1)"))
+        code, out = self.run_prepare(failing, "--checkout", str(self.checkout))
+        self.assertEqual(code, 1)
+        self.assertIn("npm install into v failed", out)
+        self.assertNotIn("Traceback", out)
+
+    def check(self, ready):
+        out = io.StringIO()
+        prepare = mock.Mock()
+        with mock.patch.object(testenv, "prometheus_ready", ready), \
+                mock.patch.object(testenv, "prepare_prometheus", prepare), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            code = p4m.main(["test", "prepare", "prometheus", "--check", "--checkout", str(self.checkout)])
+        prepare.assert_not_called()                 # a check never builds or installs
+        return code, out.getvalue()
+
+    def test_check_ready_exits_0_with_one_line(self):
+        ready = mock.Mock(return_value=True)
+        code, out = self.check(ready)
+        ready.assert_called_once_with(self.checkout.resolve())
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("ready", out)
+
+    def test_check_cold_exits_not_ready_with_one_line(self):
+        code, out = self.check(mock.Mock(return_value=False))
+        self.assertEqual(code, p4m.PREPARE_NOT_READY)
+        self.assertEqual(code, 3)                   # not argparse's 2, not a generic error's 1
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertIn("not ready", out)
+
+    def test_check_that_cannot_tell_is_an_error_not_cold(self):
+        code, out = self.check(mock.Mock(side_effect=testenv.TestEnvError("docker failed")))
+        self.assertEqual(code, 1)
+        self.assertIn("docker failed", out)
+
+    def test_defaults_to_the_run_workspace_checkout(self):
+        prepare = mock.Mock(return_value=(False, False))
+        with mock.patch.dict("os.environ", {"P4M_WORKSPACE": self.dir.name}):
+            self.assertEqual(self.run_prepare(prepare)[0], 0)
+        prepare.assert_called_once_with(self.checkout.resolve())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -17,6 +17,7 @@ from lib.registry import Action  # noqa: E402
 from test_policy import AGENT_ID, make_agent, make_issue  # noqa: E402
 
 
+REAL_WARM = dispatcher_mod.prometheus_warmup.warm      # setUp fakes it; one test runs it on fake ready/prepare
 REVIEW_ACTIONS = {"new": Action("Work #{issue}"), "in_review": Action("Address the review of #{issue}")}
 
 
@@ -61,12 +62,15 @@ def result(outcome, session="s1", handoff=""):
 
 class DispatcherTest(unittest.TestCase):
     def setUp(self):
-        tmp = Path(tempfile.mkdtemp())
+        tmp = self.tmp = Path(tempfile.mkdtemp())
         self.patches = [mock.patch.object(db, "DB_FILE", tmp / "talos.db"),
                         mock.patch.object(dispatcher_mod, "log", lambda *a, **k: None),  # keep talos.log real
                         mock.patch.object(dispatcher_mod, "lease_file", lambda name: tmp / f"{name}-leases.json"),
                         mock.patch.object(dispatcher_mod.runner.workspaces, "ensure",
-                                          lambda root, tools, number, repo: tmp / f"issue-{number}")]
+                                          lambda root, tools, number, repo: tmp / f"issue-{number}"),
+                        mock.patch.object(dispatcher_mod.prometheus_warmup, "warm",       # never a real docker check
+                                          lambda number, checkout, say: self.warmed.append((number, checkout)))]
+        self.warmed = []
         for p in self.patches:
             p.start()
         self.models = []
@@ -184,6 +188,39 @@ class DispatcherTest(unittest.TestCase):
         self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")],
                       projects={"A Gaia": "gaia", "A Prometheus": "prometheus"}, max_parallel=2, test_slots=2)
         self.assertNotIn("P4M_TEST_SLOT", self.envs[0])
+
+    def test_prometheus_run_warms_its_checkouts_test_deps_first(self):
+        self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")],
+                      projects={"A Gaia": "gaia", "A Prometheus": "prometheus"})
+        self.assertEqual(self.warmed, [(42, self.tmp / "issue-42" / "prometheus")])    # under the prepared folder
+        self.assertEqual(len(self.models), 1)
+
+    def test_other_repos_are_not_warmed(self):
+        self.dispatch(make_issue(project="A Gaia"), [result("needs_input")])
+        self.assertEqual((self.warmed, len(self.models)), ([], 1))
+
+    def test_a_failed_warm_up_still_starts_the_run(self):
+        lines = []
+        with mock.patch.object(dispatcher_mod.prometheus_warmup, "warm", REAL_WARM), \
+                mock.patch.object(dispatcher_mod.prometheus_warmup, "check", return_value=(3, "")), \
+                mock.patch.object(dispatcher_mod.prometheus_warmup, "prepare", return_value=(False, "npm failed")), \
+                mock.patch.object(dispatcher_mod, "log", lambda text, agent=None: lines.append(text)):
+            outcome, _ = self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")],
+                                       projects={"A Gaia": "gaia", "A Prometheus": "prometheus"})
+        self.assertIn("preparing Prometheus test deps for #42", lines)
+        self.assertTrue(any("npm failed" in l and "the run starts anyway" in l for l in lines))
+        self.assertEqual((outcome, len(self.models)), ("needs_input", 1))
+
+    def test_a_warm_up_that_raises_is_logged_and_the_run_still_starts(self):
+        lines = []
+        with mock.patch.object(dispatcher_mod.prometheus_warmup, "warm", REAL_WARM), \
+                mock.patch.object(dispatcher_mod.prometheus_warmup, "check",
+                                  side_effect=RuntimeError("docker hung")), \
+                mock.patch.object(dispatcher_mod, "log", lambda text, agent=None: lines.append(text)):
+            outcome, _ = self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")],
+                                       projects={"A Gaia": "gaia", "A Prometheus": "prometheus"})
+        self.assertTrue(any("docker hung" in l and "the run starts anyway" in l for l in lines))
+        self.assertEqual((outcome, len(self.models)), ("needs_input", 1))
 
     def test_repo_settings_reach_the_build_command_of_that_repo_only(self):
         repo_settings = {"prometheus": {"env": {"BASH_MAX_TIMEOUT_MS": "1000000"}}}
