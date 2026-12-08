@@ -418,6 +418,9 @@ their events), and an env file with its `GAIA_*` credentials.
 
 `config.json`: `hermesUrl`, `claudeBin` (empty = PATH, then the newest VS Code extension binary), `nodeBin`,
 `reconnectSeconds`. `config.local.json` (git-ignored) overrides any of them per engineer.
+Talos finds the CLI at startup. When an empty `claudeBin` found a binary that is later removed (a VS Code
+extension update deletes the old folder), the next launch finds it again and logs the switch once
+(`lib/claude_cli.py`); a configured `claudeBin` is never replaced.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
 act only on the issues *its* engineer assigns. `agents/<name>/agent.local.json` (git-ignored, written by

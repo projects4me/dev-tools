@@ -20,6 +20,7 @@ from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
 from lib.agamemnon import wiring as agamemnon_wiring
+from lib.claude_cli import ClaudeCli
 from lib.config import LISTENER, STATE_DIR, TALOS_DIR, WORKSPACE, TalosError, claude_bin, log, settings
 from lib.dispatcher import Dispatcher, lease_file
 from lib.events import setup as events_setup
@@ -55,7 +56,7 @@ def cmd_run(args):
 
 def _run(args):
     cfg = settings()
-    claude = claude_bin(cfg.get("claudeBin"))
+    claude = ClaudeCli(cfg.get("claudeBin"))
     agents = load_agents(args.agent)
     imported = db.import_legacy()
     if imported:
@@ -251,7 +252,7 @@ def cmd_dispatch(args):
         raise TalosError(f"'{agent.name}' is a {agent.kind} agent; dispatch works issues agents only")
     db.import_legacy()
     tracker = Tracker(agent)
-    dispatcher = Dispatcher(agent, tracker, claude_bin(cfg.get("claudeBin")), dry_run=args.dry_run,
+    dispatcher = Dispatcher(agent, tracker, ClaudeCli(cfg.get("claudeBin")), dry_run=args.dry_run,
                             mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
                             repo_settings=cfg.get("repoSettings"))
     outcome = dispatcher.handle(args.issue)

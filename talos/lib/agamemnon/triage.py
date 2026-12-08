@@ -269,7 +269,7 @@ def launcher(claude, agent_name, settings, workspace, run, env=None):
     schema = json.loads(OUTCOME_SCHEMA.read_text(encoding="utf-8"))
 
     def launch(text, model, incident, issue):
-        cmd = command(claude, model, settings.aga_max_turns, settings.aga_max_cost_usd, role, schema)
+        cmd = command(os.fspath(claude), model, settings.aga_max_turns, settings.aga_max_cost_usd, role, schema)
         return run(cmd, {**os.environ, **(env or {}), INCIDENT_ENV: str(incident)}, agent_name, issue, text,
                    cwd=workspace)
     return launch

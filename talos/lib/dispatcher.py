@@ -317,7 +317,7 @@ class Dispatcher:
         limits = policy.run_limits(agent, model)
         if step.max_turns:
             limits = limits._replace(max_turns=step.max_turns)
-        cmd = runner.build_command(self.claude, agent, model, session_id,
+        cmd = runner.build_command(self.runner.claude_bin(self.claude), agent, model, session_id,
                                    new_session_id=None if session_id else live_id, limits=limits, mcp=self.mcp,
                                    guard=_runtime_copy())
         log(f"{record.key} on {model} ({why}; {limits.describe()})", self.agent.name)
