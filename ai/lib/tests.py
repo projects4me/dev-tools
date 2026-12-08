@@ -24,8 +24,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import baseline, results, testmap
-from .common import (STATE_DIR, WORKSPACE, announce_checkout, base_branch, checkout_state_file, config, git, kill_tree,
-                     p4m, repo_dir, require_matching_workspace, say)
+from .common import (STATE_DIR, WORKSPACE, announce_checkout, base_branch, checkout_state_file, config, git,
+                     kill_tree, p4m, repo_dir, require_matching_workspace, say)
 
 PHPUNIT_EXCLUDED_GROUPS = ("quarantine",)       # as Gaia CI: tests that have their own bug issue
 
@@ -499,9 +499,44 @@ SUITES = {
 FILTER_SUITE = {"prometheus": "ember", "gaia": "api", "mnemosyne": "mnemosyne"}
 
 
+# Suites that start a Prometheus test container on the checkout's test image and node_modules (installer/testenv).
+PROMETHEUS_SUITES = ("lint", "ember")
+PREPARE_NOT_READY = 3       # `p4m test prepare prometheus --check`: a cold build or install is due (p4m.py)
+COLD_CHECK_TIMEOUT = 60     # seconds for that check: a few docker calls
+BASH_TIMEOUT_MS = 600000    # the Bash timeout a cold `ai test prometheus` needs
+COLD_NOTICE = ("the Prometheus test image or node_modules of this checkout is not ready: the cold install first takes "
+               f"several minutes, so run this command with a Bash timeout of at least {BASH_TIMEOUT_MS // 60000} "
+               f"minutes ({BASH_TIMEOUT_MS} ms)")
+
+
+def _exit_code(cmd, timeout):
+    """cmd's exit code, its output discarded; None when it could not run or outlived `timeout` (then killed, with
+    its children)."""
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=(os.name != "nt"))
+    except OSError:
+        return None
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        proc.wait()
+        return None
+
+
+def prometheus_cold(src):
+    """Whether testing `src` must first build its test image or install its node_modules: only p4m's not-ready exit
+    says so; an error, a timeout or a p4m without `--check` say nothing (the suite reports any problem)."""
+    cmd = _p4m("test", "prepare", "prometheus", "--check", "--checkout", str(src))
+    return _exit_code(cmd, timeout=COLD_CHECK_TIMEOUT) == PREPARE_NOT_READY
+
+
 def run_suite(repo, suite, src, targets=None, slot=None):
     """One suite; `slot` (gaia only) runs it in that test slot instead of on the shared pr4m_test."""
     targets = targets or {}
+    if repo == "prometheus" and suite in PROMETHEUS_SUITES and prometheus_cold(src):
+        say(COLD_NOTICE)        # before the run: an agent's 2-minute Bash default would kill it mid-install
     return {"api": lambda: api(src, targets.get("api"), slot=slot),
             "phpunit": lambda: phpunit(src, slot),
             "lint": lambda: lint(src),

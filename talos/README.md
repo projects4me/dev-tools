@@ -167,6 +167,19 @@ repo never switch branches under each other:
 - Before each run the branch follows GitHub when it moved ahead there (Agent Agamemnon brought it up to date with
   its base): a clean worktree whose head GitHub's `claude-issue-N` contains is fast-forwarded
   (`workspaces.follow_remote`); local changes or commits of its own leave it as it is.
+- Before a run on a Prometheus issue, Talos warms the run checkout's test environment (`lib/prometheus_warmup.py`),
+  through child processes of the running copy's p4m: `p4m test prepare prometheus --check --checkout <run checkout>`
+  (60 s); exit 0 = ready, nothing more; exit 3 = cold; any other result is logged and the prepare is tried anyway.
+  It then runs `p4m test prepare prometheus --checkout <run checkout>` and logs `preparing Prometheus test deps for
+  #N`, then the time taken. The prepare may take two of testenv's lock waits plus 15 min for the build (75 min);
+  past that its process tree is killed and the log says so. An exit 2 (argparse: a running copy older than `test
+  prepare`) adds a hint to run `p4m runtime update`. A cold build + install takes minutes and would otherwise
+  happen inside the agent's first `ai test prometheus`, under Claude's 2-minute Bash default. A warm checkout costs
+  the check (a few seconds); a failed prepare (or any error in the warm-up) is logged and the run starts anyway
+  (`ai test` reports the problem). Local runs only: a container run (`runner.prepare` returns no folder) is not
+  warmed. The warm-up runs on the issue's worker thread before it takes its lease, like the workspace setup and the Gaia pack:
+  it holds up that worker only, not other workers' issues (with `maxParallel` 1 the queue waits, as it does for
+  the workspace setup).
 - Every run shares the workspace's Claude auto-memory (`~/.claude/projects/<workspace slug>/memory`, `lib/memory.py`):
   Talos passes `--settings {"autoMemoryDirectory": ...}`, so a run loads the team's `MEMORY.md` and its new memories
   land there, whatever its cwd. Nothing is linked, so `talos clean`/`gc` never reach the memory. Parallel runs write

@@ -70,6 +70,7 @@ TOOLS_DIR = INSTALLER_DIR.parent                   # the dev-tools copy this run
 ROOT = TOOLS_DIR.parent                            # <workspace>: the repos live here
 LOCAL_DIR = ROOT / "dev-tools"                     # local state lives here, whichever copy runs (`p4m runtime`)
 STATE_DIR = LOCAL_DIR / ".p4m"
+PREPARE_NOT_READY = 3     # `p4m test prepare --check`: cold (argparse exits 2, an error 1); Talos and ai read it
 TEST_STATE_DIR = inuse.state_dir(ROOT)             # STATE_DIR / "test", read by Talos too
 ENV_FILE = LOCAL_DIR / "p4m.env"
 LOG_DIR = LOCAL_DIR / "logs"
@@ -1829,13 +1830,15 @@ def default_checkout(repo: str, env=None) -> Path:
     return (Path(workspace) if workspace else ROOT) / repo
 
 
-def _test_checkout(args, repo: str) -> Path:
-    """The checkout a suite runs against: --src, else the run workspace's (or the workspace's) repo."""
+def _test_checkout(args, repo: str, doing: str | None = "testing") -> Path:
+    """The checkout a suite runs against: --src, else the run workspace's (or the workspace's) repo. `doing` words the
+    line that names it (None: no line)."""
     explicit = getattr(args, "src", None)
     src = Path(explicit or default_checkout(repo)).resolve()
     if not (src / ".git").exists():
         raise P4MError(f"{src} is not a git checkout")
-    info(f"testing the {repo} checkout {src}" + ("" if explicit else " (default; --src overrides)"))
+    if doing:
+        info(f"{doing} the {repo} checkout {src}" + ("" if explicit else " (default; --src overrides)"))
     return src
 
 
@@ -1993,7 +1996,30 @@ def _merge_with_dev(src):
     return merge
 
 
-def cmd_test(args) -> None:
+def cmd_test_prepare(args) -> int:
+    """Build the Prometheus test image and install the checkout's node_modules volume, so a later `p4m test ember`
+    or `ai test prometheus` starts warm; no container, no tests. With --check only say whether both are ready: exit 0
+    ready, PREPARE_NOT_READY not (1 = couldn't tell)."""
+    src = _test_checkout(args, args.suite, None if args.check else "preparing")
+    try:
+        if args.check:
+            if testenv.prometheus_ready(src):
+                ok(f"prometheus test image and node_modules of {src} are ready")
+                return 0
+            warn(f"prometheus test image or node_modules of {src} not ready: a cold build/install takes minutes")
+            return PREPARE_NOT_READY
+        built, installed = testenv.prepare_prometheus(src)
+    except testenv.TestEnvError as e:
+        raise P4MError(str(e))
+    if not (built or installed):
+        ok("prometheus test image and node_modules already ready: nothing to do")
+        return 0
+    ok("prometheus test deps ready: " + ", ".join(
+        what for what, did in (("built the test image", built), ("installed node_modules", installed)) if did))
+    return 0
+
+
+def cmd_test(args) -> int | None:
     ensure_docker(start=False)
     t = args.test_cmd
     if t == "clean":
@@ -2012,6 +2038,8 @@ def cmd_test(args) -> None:
     if t == "slots":
         cmd_test_slots(args)
         return
+    if t == "prepare":
+        return cmd_test_prepare(args)
     if t in ("api", "phpunit"):
         src = _test_checkout(args, "gaia")
         slot = _slot_arg(args)
@@ -2589,6 +2617,13 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("slots", nargs="*", type=int, metavar="K", help="slots to set up or reset (default: all)")
     t.add_argument("--src", help="gaia checkout whose template the slots are cloned from (default: the workspace's)")
     t.add_argument("--force", action="store_true", help="rebuild the checkout's template even if it exists")
+    t = tsub.add_parser("prepare", help="build the test image and install node_modules for a checkout (no container, "
+                                        "no tests; a no-op when both are ready), so the first test run starts warm")
+    t.add_argument("suite", choices=["prometheus"])
+    t.add_argument("--checkout", "--src", dest="src", metavar="PATH",
+                   help="checkout to prepare (default: the run workspace's (P4M_WORKSPACE) or the workspace's)")
+    t.add_argument("--check", action="store_true",
+                   help=f"only check: exit 0 when ready, {PREPARE_NOT_READY} when a build or install is needed")
     t = tsub.add_parser("clean", help="remove the throwaway test containers (with --src only that checkout's; "
                                       "without, the slot containers too)")
     t.add_argument("--src", help="only the containers for this checkout")
