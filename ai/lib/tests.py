@@ -332,6 +332,7 @@ def deltos(src):
 
 
 PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected|warnings?)\b")
+COMPOSE_PREFIX = re.compile(r"^[\w.-]+-\d+ +\| ?", re.M)   # `tests-1  | ` that docker compose up puts before each line
 PYTEST_FINAL = re.compile(r"^=*\s*((?:\d+ \w+,? ?)+|no tests ran) in [\d.]+s")
 
 
@@ -339,6 +340,7 @@ def _pytest_result(out, log, code, name="pytest"):
     """SuiteResult from `pytest -q -rfE` output: the counts of its final line and the FAILED/ERROR lines of its short
     test summary (one per failure or error, so a test failing and then erroring in teardown is named twice, as it is
     counted). Skipped tests are neither run nor failed (the Clio collab simulation skips without COLLAB_SIM_DIR)."""
+    out = COMPOSE_PREFIX.sub("", out)
     final = next((l.strip().strip("= ") for l in reversed(out.splitlines()) if PYTEST_FINAL.match(l.strip())), None)
     if final is None:
         return SuiteResult(name, f"{name}: no summary (see log)" if name != "pytest" else "no summary (see log)", [], log,

@@ -54,6 +54,16 @@ class MnemosyneRegistrationTest(unittest.TestCase):
         self.assertEqual(r.failures, ["tests/test_a.py::test_x"])
         self.assertIn("1 failed, 4 passed", r.summary)
 
+    def test_compose_prefixed_output_is_parsed(self):
+        prefixed = "".join(f"tests-1  | {l}\n" for l in PYTEST_OUT.splitlines())
+        prefixed = "db-1  | ready\n" + prefixed
+        r = tests._pytest_result(prefixed, "log", 1, "mnemosyne")
+        self.assertEqual(r.failures, ["tests/test_a.py::test_x"])
+        self.assertEqual(r.summary, "mnemosyne: 1 failed, 4 passed in 0.50s")
+        passing = "tests-1  | ===== 1074 passed in 468.53s =====\n"
+        self.assertEqual(tests._pytest_result(passing, "log", 0, "mnemosyne").summary,
+                         "mnemosyne: 1074 passed in 468.53s")
+
     def test_teardown_runs_when_the_run_is_interrupted(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "docker-compose.test.yml").write_text("services: {}", encoding="utf-8")
