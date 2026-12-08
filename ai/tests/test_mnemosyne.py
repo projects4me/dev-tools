@@ -3,6 +3,7 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -15,7 +16,39 @@ PYTEST_OUT = ("=== short test summary info ===\nFAILED tests/test_a.py::test_x -
               "=== 1 failed, 4 passed in 0.50s ===\n")
 
 
+class StaleProjectsTest(unittest.TestCase):
+    NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+    def test_old_projects_are_selected_and_recent_ones_kept(self):
+        items = [("/mnemosyne-test-aaaaaaaaaa-db-1", self.NOW - timedelta(hours=11)),
+                 ("mnemosyne-test-bbbbbbbbbb-db-1", self.NOW - timedelta(minutes=20))]
+        self.assertEqual(tests.stale_projects(items, self.NOW), ["mnemosyne-test-aaaaaaaaaa"])
+
+    def test_a_project_is_judged_by_its_newest_item(self):
+        items = [("/mnemosyne-test-aaaaaaaaaa-db-1", self.NOW - timedelta(hours=11)),
+                 ("[mnemosyne-test-aaaaaaaaaa-tests:latest]", self.NOW - timedelta(minutes=5))]
+        self.assertEqual(tests.stale_projects(items, self.NOW), [])
+
+    def test_other_names_are_ignored(self):
+        items = [("/gaia-test-db", self.NOW - timedelta(days=3)), ("/mnemosyne-test-x-db-1", self.NOW - timedelta(days=3))]
+        self.assertEqual(tests.stale_projects(items, self.NOW), [])
+
+
+class DockerCreatedTest(unittest.TestCase):
+    def test_parses_nanoseconds_and_the_utc_offset(self):
+        with mock.patch.object(tests, "_docker_lines",
+                               return_value=["2026-12-08T12:03:32.673616395+01:00 /mnemosyne-test-aaaaaaaaaa-db-1", ""]):
+            [(name, created)] = tests._docker_created("container", ["abc"])
+        self.assertEqual(name, "/mnemosyne-test-aaaaaaaaaa-db-1")
+        self.assertEqual(created, datetime(2026, 12, 8, 11, 3, 32, tzinfo=timezone.utc))
+
+
 class MnemosyneRegistrationTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(tests, "remove_stale_mnemosyne_projects")
+        self.cleanup = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_repo_project_and_base_branch(self):
         self.assertEqual(common.REPOS["mnemosyne"], "Projects4Me/mnemosyne")
         self.assertEqual(common.PROJECT_FOR_REPO["mnemosyne"], "A Mnemosyne")
@@ -47,7 +80,7 @@ class MnemosyneRegistrationTest(unittest.TestCase):
             up = run.call_args_list[0].args[1]
             self.assertIn("--exit-code-from", up)
             self.assertEqual(up[up.index("--exit-code-from") + 1], "tests")
-            self.assertEqual(down.call_args_list[0].args[0][-2:], ["down", "-v"])
+            self.assertEqual(down.call_args_list[0].args[0][-4:], ["down", "-v", "--rmi", "local"])
             projects = {c.args[1][c.args[1].index("-p") + 1] for c in run.call_args_list}
             self.assertEqual(len(projects), 2)
         self.assertEqual(r.rc, 1)
@@ -85,7 +118,7 @@ class MnemosyneRegistrationTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("pytest"):],
                              ["pytest", "-rfE", "tests/test_mcp_v2_integration.py", "-k", "tools or refused", "--no-cov"])
             self.assertIs(run.call_args.kwargs["stdin"], tests.subprocess.DEVNULL)
-            self.assertEqual(down.call_args.args[0][-2:], ["down", "-v"])
+            self.assertEqual(down.call_args.args[0][-4:], ["down", "-v", "--rmi", "local"])
             self.assertEqual(down.call_args.args[0][:5], cmd[:5])      # the same compose project
         self.assertEqual((r.rc, r.ran), (0, 3))
 

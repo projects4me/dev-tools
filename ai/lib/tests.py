@@ -20,6 +20,7 @@ import sys
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import baseline, results, testmap
@@ -364,10 +365,63 @@ def ares(src):
 def _compose_down(base, src):
     """Tear a compose project down with its volumes; never reads stdin and never hangs the run."""
     try:
-        subprocess.run(base + ["down", "-v"], cwd=src, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.run(base + ["down", "-v", "--rmi", "local"], cwd=src, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=120)
     except subprocess.TimeoutExpired:
         pass
+
+
+MNEMOSYNE_PROJECT = re.compile(r"mnemosyne-test-[0-9a-f]{10}")
+MNEMOSYNE_STALE_AFTER = timedelta(hours=3)      # well past the longest run, so a parallel run is never touched
+
+
+def stale_projects(items, now, max_age=MNEMOSYNE_STALE_AFTER):
+    """The mnemosyne-test projects whose newest container or image is older than `max_age`.
+    `items` are (name, created) pairs, `created` a timezone-aware datetime; names that aren't a project's are ignored."""
+    newest = {}
+    for name, created in items:
+        m = MNEMOSYNE_PROJECT.search(name)
+        if m and (m.group(0) not in newest or created > newest[m.group(0)]):
+            newest[m.group(0)] = created
+    return sorted(p for p, created in newest.items() if now - created > max_age)
+
+
+def _docker_lines(*args):
+    try:
+        r = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return r.stdout.split("\n") if r.returncode == 0 else []
+
+
+def _docker_created(kind, ids):
+    """(name, created) for containers or images: docker inspect's `.Created` is RFC 3339 with nanoseconds and the daemon's UTC offset."""
+    ids = [i for i in ids if i]
+    items = []
+    name = "{{.Name}}" if kind == "container" else "{{.RepoTags}}"
+    for line in _docker_lines(kind, "inspect", "--format", "{{.Created}} " + name, *ids) if ids else []:
+        stamp, _, name = line.partition(" ")
+        try:
+            items.append((name, datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00"))))
+        except ValueError:
+            continue
+    return items
+
+
+def remove_stale_mnemosyne_projects(now=None):
+    """Remove what killed `ai test mnemosyne` runs left behind: the containers, networks, volumes and images of
+    projects older than MNEMOSYNE_STALE_AFTER. Best effort; never raises."""
+    items = (_docker_created("container", _docker_lines("ps", "-aq", "--filter", "name=mnemosyne-test-"))
+             + _docker_created("image", _docker_lines("images", "-q", "--filter", "reference=mnemosyne-test-*")))
+    for project in stale_projects(items, now or datetime.now(timezone.utc)):
+        for kind, listing in (("container", ["ps", "-aq"]), ("network", ["network", "ls", "-q"]),
+                              ("volume", ["volume", "ls", "-q"]), ("image", ["images", "-q"])):
+            flt = ["--filter", f"reference={project}-*"] if kind == "image" else ["--filter", f"name={project}"]
+            ids = [i for i in _docker_lines(*listing, *flt) if i]
+            if ids:
+                rm = {"container": ["rm", "-f", "-v"], "network": ["network", "rm"],
+                      "volume": ["volume", "rm", "-f"], "image": ["image", "rm", "-f"]}[kind]
+                _docker_lines(*rm, *ids)
 
 
 def pytest_args(pytest_filter):
@@ -390,6 +444,7 @@ def mnemosyne(src, pytest_filter=None):
     if not compose.is_file():
         return SuiteResult("mnemosyne", f"mnemosyne: no docker-compose.test.yml in {src}: nothing to run", [],
                            STATE_DIR, 1)
+    remove_stale_mnemosyne_projects()
     base = ["docker", "compose", "-p", f"mnemosyne-test-{uuid.uuid4().hex[:10]}", "-f", str(compose)]
     if pytest_filter:
         try:
