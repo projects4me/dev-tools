@@ -133,7 +133,8 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
                             mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
                             collector=lambda issue: gc_workspaces(only=issue), merge_route=merge_route,
                             docker_free=lambda: free_docker(agent, tracker), idle_free=lambda: free_idle(agent),
-                            docker_pause=lambda: pause_heaviest(agent), docker_resume=lambda names: unpause(agent, names))
+                            docker_pause=lambda: pause_heaviest(agent), docker_resume=lambda names: unpause(agent, names),
+                            repo_settings=cfg.get("repoSettings"))
     hermes = (cfg["hermesUrl"], cfg.get("nodeBin", "node"), cfg.get("reconnectSeconds", 10))
     steps = None
     if agent.dispatch == "workflow":    # Gaia's workflows say what to run: no assignments, only Run agent steps
@@ -251,7 +252,8 @@ def cmd_dispatch(args):
     db.import_legacy()
     tracker = Tracker(agent)
     dispatcher = Dispatcher(agent, tracker, claude_bin(cfg.get("claudeBin")), dry_run=args.dry_run,
-                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env))
+                            mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
+                            repo_settings=cfg.get("repoSettings"))
     outcome = dispatcher.handle(args.issue)
     print(outcome or "skipped")
     return 0

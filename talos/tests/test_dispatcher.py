@@ -74,6 +74,7 @@ class DispatcherTest(unittest.TestCase):
         self.envs = []
         self.cwds = []
         self.memories = []
+        self.extras = []
 
     def tearDown(self):
         for p in self.patches:
@@ -91,8 +92,9 @@ class DispatcherTest(unittest.TestCase):
             return next(replies), Path("log.json")
 
         def fake_build(claude, agent, model, sid=None, new_session_id=None, limits=None, mcp=None, memory=None,
-                       guard=None):
+                       guard=None, extra_settings=None):
             self.calls.append({"resume": sid, "limits": limits})
+            self.extras.append(extra_settings)
             self.memories.append(memory)
             return ["claude", "--model", model]
 
@@ -182,6 +184,20 @@ class DispatcherTest(unittest.TestCase):
         self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")],
                       projects={"A Gaia": "gaia", "A Prometheus": "prometheus"}, max_parallel=2, test_slots=2)
         self.assertNotIn("P4M_TEST_SLOT", self.envs[0])
+
+    def test_repo_settings_reach_the_build_command_of_that_repo_only(self):
+        repo_settings = {"prometheus": {"env": {"BASH_MAX_TIMEOUT_MS": "1000000"}}}
+        projects = {"A Gaia": "gaia", "A Prometheus": "prometheus"}
+        orig = dispatcher_mod.Dispatcher.__init__
+
+        def init(self, *a, **k):
+            orig(self, *a, repo_settings=repo_settings, **k)
+
+        with mock.patch.object(dispatcher_mod.Dispatcher, "__init__", init):
+            self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")], projects=projects)
+            self.dispatch(make_issue(project="A Gaia"), [result("needs_input")], projects=projects)
+        self.assertEqual(self.extras[0], repo_settings["prometheus"])
+        self.assertIsNone(self.extras[1])
 
     def test_single_worker_leases_no_slot(self):
         self.dispatch(make_issue(), [result("needs_input")], max_parallel=1, test_slots=2)

@@ -49,11 +49,12 @@ class Dispatcher:
     slot."""
 
     def __init__(self, agent, tracker, claude, dry_run=False, mcp=None, collector=None, merge_route=None,
-                 docker_free=None, idle_free=None, docker_pause=None, docker_resume=None):
+                 docker_free=None, idle_free=None, docker_pause=None, docker_resume=None, repo_settings=None):
         self.agent = agent
         self.tracker = tracker
         self.claude = claude
         self.dry_run = dry_run
+        self.repo_settings = repo_settings or {}    # config `repoSettings`: repo -> extra Claude settings
         self.mcp = mcp          # the agent's MCP config file (mcp.mcp_config)
         self.collector = collector      # collector(issue or None): gc of finished issues, run by the release worker
         self.idle_free = idle_free      # idle_free(): stops idle test containers (docker_free idle rule)
@@ -429,7 +430,7 @@ class Dispatcher:
                                    new_session_id=None if session_id else live_id, limits=limits,
                                    mcp=self.runner.mcp_config(self.mcp),
                                    memory=self.runner.memory_dir(memory.folder(WORKSPACE)),
-                                   guard=guard)
+                                   guard=guard, extra_settings=self.repo_settings.get(repo) if repo else None)
         mode = why or (f"resume {session_id[:8]}" if session_id else "new session")
         if not session_id:
             mode += f", session {live_id[:8]}"

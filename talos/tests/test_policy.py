@@ -293,6 +293,18 @@ class BuildCommandTest(unittest.TestCase):
         self.assertEqual(settings, {"autoMemoryDirectory": str(Path("home/projects/W/memory"))})
         self.assertEqual(runner.LocalRunner().memory_dir(Path("m")), Path("m"))
 
+    def test_repo_settings_merge_with_memory_and_runtime_hook(self):
+        extra = {"env": {"BASH_MAX_TIMEOUT_MS": "1000000"}}
+        cmd = runner.build_command("claude", make_agent(), "sonnet", extra_settings=extra)
+        self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), extra)
+        with mock.patch.object(runner.runtime_hook, "settings", lambda g: {"env": {"X": "1"}, "hooks": {}}):
+            cmd = runner.build_command("claude", make_agent(), "sonnet", memory=Path("m"), guard=Path("g"),
+                                       extra_settings=extra)
+        settings = json.loads(cmd[cmd.index("--settings") + 1])
+        self.assertEqual(settings["env"], {"BASH_MAX_TIMEOUT_MS": "1000000", "X": "1"})
+        self.assertEqual(settings["autoMemoryDirectory"], str(Path("m")))
+        self.assertIn("hooks", settings)
+
     def test_resume(self):
         cmd = runner.build_command("claude", make_agent(), "opus", session_id="abc")
         self.assertEqual(cmd[cmd.index("--resume") + 1], "abc")

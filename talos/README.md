@@ -488,7 +488,7 @@ Prometheus ─▶ Gaia ─publish─▶ Hermes ─idea.message.created───�
 - **State**: the conversation lives in Gaia (or the sim); Talos keeps the agent's own memory in the `ideas` table.
 
 Config: `hermesUrl` (as for issue agents); on the sim, `sim.url` and `sim.secretFile` (or `sim.secret` in
-config.local.json); `kbMaxAgeMinutes`; `repoSyncMinutes` (default 10: `talos run` runs `ai sync --all` that often, lib/repo_sync_timer.py, so each repo's local `dev` follows origin without switching branches; `talos status` warns when a repo has been behind for over an hour); `browserBin` and `prometheusUrl` for screens (empty: found automatically).
+config.local.json); `kbMaxAgeMinutes`; `repoSyncMinutes` (default 10: `talos run` runs `ai sync --all` that often, lib/repo_sync_timer.py, so each repo's local `dev` follows origin without switching branches; `talos status` warns when a repo has been behind for over an hour); `browserBin` and `prometheusUrl` for screens (empty: found automatically); `repoSettings` (repo name → extra Claude settings, merged into the `--settings` JSON of issue runs on that repo only; record runs, ideas and events get none; nested keys such as `env` merge, Talos's own memory and runtime-guard settings win on a clash, and a `repoSettings` in config.local.json replaces the whole map). The default gives `mnemosyne` runs `env.BASH_MAX_TIMEOUT_MS=1000000`, so a full `ai test mnemosyne` (7½–11 min) isn't cut off at Claude Code's default 600 s Bash cap.
 
 ## Events agents (kind `events`)
 
