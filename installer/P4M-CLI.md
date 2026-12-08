@@ -255,6 +255,24 @@ other (locks in `<temp>/p4m-test-locks`). `p4m test clean` (without `--src`) and
 workaround of reinstalling the shared volume by hand (`npx npm@9 install` in `prometheus_prometheus_node_modules`) is
 no longer needed.
 
+The install (`prometheus_deps.py`) is built so a killed run (e.g. a tool timeout; a cold install takes ~3 min) can't
+break the volume:
+
+- **Naming:** npm runs in a detached container `p4m-test-prometheus-install-<hash>` (the volume's hash), not under
+  the run. Docker refuses a second container of that name, so two npm installs never share a tree, even between
+  runs that don't share the lock folder.
+- **Settling a leftover:** the next run waits for a running install container, and removes an exited or
+  never-started one (printing the output tail of a failed one), before it checks the stamp.
+- **Prune:** `p4m test clean` (without `--src`) and a full `talos gc` remove stopped install containers first, so
+  one never keeps its volume in use.
+- **Stamp and ember check:** a fresh install first empties the volume, dot files included, and writes
+  `.p4m-deps-stamp` only when `npm install` succeeded and `node_modules/.bin/ember` resolves. A stamp without a
+  working ember counts as no install, so a broken volume heals on the next run. A failed install stops the run
+  with the tail of npm's output.
+- **Cache:** npm's download cache is the volume `p4m-test-prometheus-npm-cache` (at `/root/.npm`), shared by every
+  install and never pruned (`docker volume rm` it to reclaim the space).
+- **Giving up:** `docker rm -f p4m-test-prometheus-install-<hash>` stops a stuck install; the next run starts over.
+
 **Live reload.** ember's live-reload server runs on port 443 inside the prometheus container, and the
 proxy forwards `https://app.<domain>/_lr/*` to it. That way the reload snippet ember injects into
 the page works through the proxy.

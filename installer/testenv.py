@@ -40,7 +40,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import devmerge
+import dockercli
 import filelock
+import prometheus_deps
+from dockercli import DockerTimeout, TestEnvError  # noqa: F401  (callers catch testenv.TestEnvError)
+from prometheus_deps import DEPS_STAMP, PROMETHEUS_DEPS, PROMETHEUS_LOCKFILES, PROMETHEUS_RESOURCE  # noqa: F401
 
 IS_WINDOWS = os.name == "nt"
 LABEL = "p4m.test"
@@ -127,29 +131,14 @@ SYNC_EXCLUDE = ("node_modules/", "dist/", "tmp/", "docs/", "coverage/", ".git/",
 SYNC_TRACKED_ONLY = {"docs/": (".md",)}
 
 
-class TestEnvError(Exception):
-    """The test container could not be prepared."""
-
-
 # --- docker helpers -----------------------------------------------------------------------------
 
-def _docker(*args, check=True, input=None, text=True):
-    r = subprocess.run(["docker", *args], capture_output=True, input=input, text=text,
-                       **({"encoding": "utf-8", "errors": "replace"} if text else {}))
-    if check and r.returncode != 0:
-        detail = (r.stderr or r.stdout or "")
-        detail = detail if isinstance(detail, str) else detail.decode("utf-8", "replace")
-        raise TestEnvError(f"docker {' '.join(args[:3])} failed: {detail.strip()[-800:]}")
-    return r
+_docker = dockercli.run             # module-level, so tests can fake every docker call of this module
 
 
 def inspect(name):
     """`docker inspect` of one container, or None if it doesn't exist."""
-    r = _docker("inspect", "--type", "container", name, check=False)
-    if r.returncode != 0:
-        return None
-    data = json.loads(r.stdout)
-    return data[0] if data else None
+    return dockercli.inspect(name, _docker)
 
 
 def host_path(source):
@@ -207,12 +196,11 @@ def classify_run(code, oom_before, oom_after, output="", running=True):
 def prometheus_containers_without_jobs():
     """Names of p4m-test-prometheus-* containers whose environment lacks the JOBS cap."""
     r = _docker("ps", "-a", "--filter", "name=p4m-test-prometheus-", "--format", "{{.Names}}", check=False)
-    names = [n for n in (r.stdout or "").split() if n]
+    names = [n for n in (r.stdout or "").split() if n and not prometheus_deps.is_install_container(n)]
     return [n for n in names if not PrometheusTestContainer.has_jobs(inspect(n))]
 
 
-def _running(info):
-    return bool(info) and info.get("State", {}).get("Running")
+_running = dockercli.running
 
 
 # --- bind-mounted services (gaia-test, hermes) ---------------------------------------------------
@@ -726,14 +714,11 @@ class GaiaTestContainer(CopiedSourceContainer):
 # volume installed by that image's npm from the checkout's package.json (+ lockfile). Both are keyed by content
 # hash and shared by every checkout with the same files; the dev stack's image and node_modules volume are never
 # used. The image is built from a context holding only the Dockerfile and a stub package.json, so it depends on
-# the Dockerfile alone (the source is copied in later, the dependencies live in the volume).
+# the Dockerfile alone (the source is copied in later, the dependencies live in the volume). The install itself
+# (a detached, name-locked npm container per volume) is prometheus_deps.py.
 
 PROMETHEUS_IMAGE = "p4m-test-prometheus"            # tag: the Dockerfile's hash
-PROMETHEUS_DEPS = "p4m-test-prometheus-nm-"         # + the hash of the image tag and package.json (+ lockfile)
-PROMETHEUS_RESOURCE = "p4m.test.prometheus"         # label on those images and volumes, for prune_prometheus()
-PROMETHEUS_LOCKFILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock")
 STUB_PACKAGE = '{"name": "p4m-test-prometheus-base", "private": true}\n'
-DEPS_STAMP = ".p4m-deps-stamp"                      # in the volume, written after a successful install
 # Locks of the images and volumes being prepared: machine-wide, so runs from any workspace see each other.
 LOCK_DIR = Path(tempfile.gettempdir()) / "p4m-test-locks"
 LOCK_WAIT = 1800                                    # seconds to wait for another run's build or install
@@ -808,30 +793,14 @@ def _build_image(checkout, tag):
 
 
 def deps_stamp(image, volume):
-    """The key of the install a node_modules volume holds ("" for none or an unfinished one)."""
-    r = _docker("run", "--rm", "-v", f"{volume}:/nm", "--entrypoint", "cat", image, f"/nm/{DEPS_STAMP}",
-                check=False)
-    return (r.stdout or "").strip() if r.returncode == 0 else ""
+    """The key of the install a node_modules volume holds ("" for none, an unfinished one or a broken one)."""
+    return prometheus_deps.deps_stamp(_docker, image, volume)
 
 
 def install_deps(checkout, image, volume):
     """Install the checkout's package.json (+ lockfile) into `volume` with the image's npm, unless it holds that
     install already. Call it holding preparing(volume). Returns True if it installed."""
-    _docker("volume", "create", "--label", f"{PROMETHEUS_RESOURCE}=deps", volume)
-    if deps_stamp(image, volume) == volume:
-        return False
-    print(f"installing npm dependencies into {volume} (takes a few minutes once)", file=sys.stderr, flush=True)
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        for name in PROMETHEUS_LOCKFILES:
-            if (Path(checkout) / name).is_file():
-                tar.add(str(Path(checkout) / name), arcname=name, recursive=False)
-    # the image's own lockfile is the stub's: drop it so only the checkout's is used
-    script = (f"rm -f {' '.join(PROMETHEUS_LOCKFILES[1:])} && tar -x -C /prometheus "
-              f"&& npm install --no-audit --no-fund && echo {volume} > node_modules/{DEPS_STAMP}")
-    _docker("run", "--rm", "-i", "-v", f"{volume}:/prometheus/node_modules", "-w", "/prometheus",
-            "--entrypoint", "sh", image, "-c", script, input=buf.getvalue(), text=False)
-    return True
+    return prometheus_deps.PrometheusDepsInstaller(checkout, image, volume, _docker, LOCK_WAIT).install()
 
 
 def _labelled(what):
@@ -852,10 +821,12 @@ def _in_use(what, name):
 
 def prune_prometheus():
     """Remove the Prometheus test images and node_modules volumes no container uses. Each is checked and removed
-    holding its lock, and skipped while a run holds it (preparing it, or making a container on it). Returns the
-    names removed."""
+    holding its lock, and skipped while a run holds it (preparing it, or making a container on it). Stopped install
+    containers go first, so only a running install keeps a volume. Returns the names of the images and volumes
+    removed."""
     if any(filelock.is_held(p) for p in LOCK_DIR.glob("*.lock")):
         return []                       # a run is preparing: leave everything to the next prune
+    prometheus_deps.prune_stopped_installs(_docker, _lock_file)
     removed = []
     for what, rm in (("deps", ("volume", "rm")), ("image", ("image", "rm"))):   # volumes first
         for name in _labelled(what):

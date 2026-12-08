@@ -81,6 +81,12 @@ class JobsCapTest(unittest.TestCase):
         run = next(c for c in calls if c[0] == "run")
         self.assertIn(f"JOBS={testenv.PROMETHEUS_JOBS}", run)
 
+    def test_install_containers_are_not_test_containers(self):
+        out = subprocess.CompletedProcess((), 0, "p4m-test-prometheus-ab12\np4m-test-prometheus-install-cd34\n", "")
+        with mock.patch.object(testenv, "_docker", return_value=out), \
+                mock.patch.object(testenv, "inspect", return_value={"Config": {"Env": []}}):
+            self.assertEqual(testenv.prometheus_containers_without_jobs(), ["p4m-test-prometheus-ab12"])
+
 
 class TestCommandTest(unittest.TestCase):
     def box(self, packages, **kw):
@@ -948,36 +954,6 @@ class PrometheusPrepareTest(unittest.TestCase):
             self.assertFalse(testenv.build_image(self.dir, "p4m-test-prometheus:abc"))
         self.assertEqual([c[0] for c in calls], ["image"])
 
-    def _docker_with_stamp(self, stamp):
-        calls = []
-
-        def docker(*args, check=True, input=None, text=True):
-            calls.append((args, input))
-            out = stamp if args[0] == "run" and "cat" in args else ""
-            return subprocess.CompletedProcess(args, 0, out, "")
-        return calls, docker
-
-    def test_installed_volume_is_reused(self):
-        calls, docker = self._docker_with_stamp(VOLUME + "\n")
-        with mock.patch.object(testenv, "_docker", docker):
-            self.assertFalse(testenv.install_deps(self.dir, IMAGE, VOLUME))
-        self.assertFalse(any("npm install" in " ".join(a) for a, _ in calls))
-
-    def test_install_with_the_images_npm_into_the_keyed_volume(self):
-        calls, docker = self._docker_with_stamp("")
-        with mock.patch.object(testenv, "_docker", docker):
-            self.assertTrue(testenv.install_deps(self.dir, IMAGE, VOLUME))
-        self.assertIn(("volume", "create", "--label", f"{testenv.PROMETHEUS_RESOURCE}=deps", VOLUME),
-                      [a for a, _ in calls])
-        args, tar_bytes = next((a, i) for a, i in calls if "npm install" in " ".join(a))
-        self.assertIn(IMAGE, args)
-        self.assertIn(f"{VOLUME}:/prometheus/node_modules", args)
-        self.assertIn("npm install --no-audit --no-fund", args[-1])
-        self.assertIn(f"echo {VOLUME} > node_modules/{testenv.DEPS_STAMP}", args[-1])
-        self.assertFalse(any("prometheus_prometheus_node_modules" in " ".join(a) for a, _ in calls))
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tar:
-            self.assertEqual(tar.getnames(), ["package.json"])
-
 
 class PrometheusEnsureTest(unittest.TestCase):
     """The container is reused while it runs on the checkout's image and volume, and replaced when they change."""
@@ -1094,6 +1070,39 @@ class PrometheusPruneTest(unittest.TestCase):
         with mock.patch.object(testenv, "LOCK_DIR", locks), mock.patch.object(testenv, "_docker", docker),                 mock.patch.object(filelock, "held", held):
             self.assertEqual(testenv.prune_prometheus(), [])
         self.assertEqual(removed, [])
+
+    def test_keeps_the_npm_cache_volume(self):
+        labels = {"p4m-test-prometheus-nm-b": "deps", "p4m-test-prometheus-npm-cache": "cache"}
+        removed = []
+
+        def docker(*args, check=True, **kw):
+            out = ""
+            if args[:2] == ("volume", "ls"):
+                want = args[args.index("--filter") + 1].rsplit("=", 1)[1]
+                out = "".join(f"{n}\n" for n, what in labels.items() if what == want)
+            elif args[1:2] == ("rm",):
+                removed.append(args[2])
+            return subprocess.CompletedProcess(args, 0, out, "")
+        locks = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, locks, ignore_errors=True)
+        with mock.patch.object(testenv, "LOCK_DIR", locks), mock.patch.object(testenv, "_docker", docker):
+            testenv.prune_prometheus()
+        self.assertEqual(removed, ["p4m-test-prometheus-nm-b"])
+
+    def test_stopped_installs_go_first_so_they_do_not_pin_a_volume(self):
+        locks = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, locks, ignore_errors=True)
+        order = []
+        stopped = mock.Mock(side_effect=lambda *a: order.append("installs"))
+
+        def docker(*args, check=True, **kw):
+            order.append(args[:2])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(testenv, "LOCK_DIR", locks), mock.patch.object(testenv, "_docker", docker), \
+                mock.patch.object(testenv.prometheus_deps, "prune_stopped_installs", stopped):
+            testenv.prune_prometheus()
+        stopped.assert_called_once_with(docker, testenv._lock_file)
+        self.assertEqual(order[0], "installs")
 
 
 class PhpVersionTest(unittest.TestCase):
