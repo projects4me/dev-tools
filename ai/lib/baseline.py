@@ -91,10 +91,25 @@ def forget(repo, sha):
             _write(repo, commits)
 
 
+def _linked(path):
+    """Whether the checkout's `.git` still leads to a git dir. A worktree's `.git` is a file naming its folder in the
+    repo's git dir (`gitdir: <path>`, absolute or relative to the checkout); that folder is gone once the workspace
+    moves (Windows to Linux) or the worktree is pruned, and git then refuses every command in the checkout."""
+    link = path / ".git"
+    if link.is_dir():
+        return True
+    try:
+        text = link.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return text.startswith("gitdir:") and (path / text[len("gitdir:"):].strip()).is_dir()
+
+
 def worktree(repo, sha):
     """A detached worktree of the repo at `sha`, created or moved there; returns its path."""
     path = BASELINE_DIR / repo
-    if path.exists() and not (path / ".git").exists():
+    if path.exists() and not _linked(path):
+        say(f"baseline worktree {path} has no working .git link: rebuilding it")
         shutil.rmtree(path)
     if not path.exists():
         BASELINE_DIR.mkdir(parents=True, exist_ok=True)
