@@ -503,7 +503,10 @@ FILTER_SUITE = {"prometheus": "ember", "gaia": "api", "mnemosyne": "mnemosyne"}
 PROMETHEUS_SUITES = ("lint", "ember")
 PREPARE_NOT_READY = 3       # `p4m test prepare prometheus --check`: a cold build or install is due (p4m.py)
 COLD_CHECK_TIMEOUT = 60     # seconds for that check: a few docker calls
-BASH_TIMEOUT_MS = 600000    # the Bash timeout a cold `ai test prometheus` needs
+# The Bash timeout a full or cold `ai test prometheus` needs: lint and the build (a cold one installs first) plus
+# testenv.TEST_TIMEOUT. talos/config.json repoSettings gives Prometheus runs the same cap: change both together.
+BASH_TIMEOUT_MS = 3600000
+LINT_AND_BUILD_MS = 900000  # headroom above the ember backstop (measured on the Linux host: ~12 min, cold container)
 COLD_NOTICE = ("the Prometheus test image or node_modules of this checkout is not ready: the cold install first takes "
                f"several minutes, so run this command with a Bash timeout of at least {BASH_TIMEOUT_MS // 60000} "
                f"minutes ({BASH_TIMEOUT_MS} ms)")

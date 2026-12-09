@@ -97,7 +97,8 @@ class TestCommandTest(unittest.TestCase):
 
     def test_unfiltered_run_with_ember_exam_runs_in_parallel(self):
         cmd = self.box({"ember-exam": "9"}).test_command()
-        self.assertEqual(cmd[-5:], ["exam", "--path", testenv.BUILD_DIR, "--load-balance", "--parallel=2"])
+        self.assertEqual(cmd[-5:], ["exam", "--path", testenv.BUILD_DIR, "--load-balance",
+                                    f"--parallel={testenv.PROMETHEUS_PARALLEL}"])
 
     def test_parallel_count_comes_from_the_box(self):
         self.assertIn("--parallel=3", self.box({"ember-exam": "9"}, parallel=3).test_command())
@@ -204,6 +205,52 @@ class RunTestsTest(unittest.TestCase):
     def test_timeout_is_stopped(self):
         box = self._box("import time;time.sleep(60)")
         self.assertEqual(box.run_tests(timeout=1), 1)
+
+    def test_stalled_run_is_stopped_and_says_so(self):
+        box = self._box("import time;print('ok 1 Chrome - a',flush=True);time.sleep(60)")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(box.run_tests(stall=2), 1)
+        self.assertIn("no test result for 2s", out.getvalue())
+        self.assertEqual(box.kills, 2)
+
+    def test_slow_run_that_keeps_reporting_is_not_stopped(self):
+        # 5 results 1s apart: longer than the stall limit in total, never that long without a result
+        script = ("import time\nfor i in range(5):\n    time.sleep(1)\n    print(f'ok {i} Chrome - t',flush=True)\n"
+                  "print('# pass 5')")
+        box = self._box(script)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(box.run_tests(stall=3), 0)
+
+    def test_indented_and_failed_results_reset_the_stall(self):
+        script = ("import time\nfor i in range(5):\n    time.sleep(1)\n"
+                  "    print(f'  ok {i} Chrome - t' if i % 2 else f'not ok {i} Chrome - t',flush=True)")
+        box = self._box(script)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(box.run_tests(stall=3), 0)
+
+    def test_stall_message_names_the_last_result(self):
+        box = self._box("import time;print('ok 7 Chrome - Feature: x',flush=True);time.sleep(60)")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            box.run_tests(stall=2)
+        self.assertIn("last result: ok 7 Chrome - Feature: x", out.getvalue())
+
+    def test_output_that_is_not_a_result_does_not_reset_the_stall(self):
+        script = "import time\nfor i in range(60):\n    print('Hermes connect_error',flush=True)\n    time.sleep(0.2)"
+        box = self._box(script)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(box.run_tests(stall=2), 1)
+        self.assertIn("no test result for 2s", out.getvalue())
+
+    def test_backstop_message_names_the_total(self):
+        script = "import time\nfor i in range(60):\n    print(f'ok {i} Chrome - t',flush=True)\n    time.sleep(0.2)"
+        box = self._box(script)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(box.run_tests(timeout=2, stall=30), 1)
+        self.assertIn("did not finish within 2s", out.getvalue())
 
     def test_normal_run_returns_exit_code(self):
         box = self._box("print('# pass 1');raise SystemExit(0)")

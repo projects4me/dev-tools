@@ -75,12 +75,14 @@ PROMETHEUS_JOBS = 4
 # Memory limit of a Prometheus test container (page cache counts). Measured 2026-11-10 (1290 tests, JOBS=4, one
 # browser): a cold full suite peaks at ~3.5 GiB during the first build (anon 3.2, page cache 0.2); a warm run peaks
 # at ~3.1 GiB, the idle watch build holding ~1.0 GiB and Chrome growing to ~1.5 GiB through the run. Page cache stays
-# ~0.25 GiB. The second browser of a parallel run (PROMETHEUS_TEST_PARALLEL=2) adds about 1.5 GiB, so ~4.6 GiB warm
-# (estimated from the figures above, not yet measured on a real parallel run: re-measure cold and warm and update).
+# ~0.25 GiB. Each extra browser of a parallel run (PROMETHEUS_TEST_PARALLEL) adds about 1.5 GiB, so ~7.6 GiB warm
+# with 4 (estimated from the figures above, not measured per browser: re-measure cold and warm and update).
+# 4 browsers since 2026-12 (adt-5489): on the Linux host each test is ~6x slower than on the old desktop (memory
+# access in the VM); 4 browsers ran the 2938 tests in ~935 s, 2 would need ~1300 s.
 # Without a limit one runaway container takes down Docker's whole VM. Override with PROMETHEUS_TEST_MEMORY in p4m.env.
-PROMETHEUS_MEMORY = "6g"
+PROMETHEUS_MEMORY = "9g"
 # Browsers of an unfiltered `ember exam --load-balance` run; PROMETHEUS_TEST_PARALLEL in p4m.env (1 = plain ember test)
-PROMETHEUS_PARALLEL = 2
+PROMETHEUS_PARALLEL = 4
 OOM_MESSAGE = ("out of memory (container limit {limit}; raise PROMETHEUS_TEST_MEMORY in p4m.env "
                "if the suite has grown). Not a test failure: run it again")
 STOPPED_MESSAGE = ("the test container was stopped during the run (docker stop, e.g. Talos' idle sweep). "
@@ -114,7 +116,16 @@ def ci_lint_scripts(checkout):
             found.append(m.group(1))
     return tuple(found) or LINT_SCRIPTS
 LINT_TODO, ESLINT_SUPPRESSIONS = ".lint-todo", "eslint-suppressions.json"    # what the lint fixes rewrite
-TEST_TIMEOUT = 900       # seconds for one `ember test`
+# A run is stopped when no test result has arrived for TEST_STALL seconds (testem hung, Chrome gone quiet), and in
+# any case after TEST_TIMEOUT seconds. Not a fixed short cap: a slower host (2026-12, a 16 vCPU VPS ~6x slower per
+# test than the old desktop) needs far longer for the same suite while still reporting a result every few seconds.
+# The stall clock starts with the run (Chrome start-up counts) and restarts at every result. Measured on that host with
+# 4 browsers: the longest test took 19 s. The backstop plus lint stays under the Bash cap Talos gives Prometheus runs
+# (60 min: talos/config.json repoSettings; ai/lib/tests.py BASH_TIMEOUT_MS), so the agent sees this tool's message.
+# PROMETHEUS_TEST_STALL / PROMETHEUS_TEST_TIMEOUT in p4m.env.
+TEST_STALL = 300
+TEST_TIMEOUT = 2400
+RESULT_LINE = re.compile(r"^\s*(?:not )?ok \d+\b")     # testem TAP: one line per finished test
 STUCK_GRACE = 20          # seconds after a hang marker before the run is stopped (the other tests may still finish)
 # Output after which testem never reports completion: no test matched, or QUnit/TestLoader failed globally.
 HANG_MARKER = re.compile(r"No tests matched the filter|Global failure|TestLoader Failures", re.I)
@@ -1102,11 +1113,12 @@ class PrometheusTestContainer(CopiedSourceContainer):
                 "pkill -f '[e]mber test'; pkill -f '[e]mber exam'; "
                 "pkill -f '[c]hrome'; pkill -f '[t]estem'; sleep 1", check=False)
 
-    def run_tests(self, filter_text=None, timeout=TEST_TIMEOUT, log=None):
+    def run_tests(self, filter_text=None, timeout=TEST_TIMEOUT, stall=TEST_STALL, log=None):
         """Run `ember test` (`ember exam` for an unfiltered multi-browser run), echoing its output as it arrives. Returns the exit code.
 
         A run that can never finish is stopped: nothing matched the filter, a QUnit global failure /
-        TestLoader failure (testem waits forever after those), or `timeout` seconds. Whatever ends the run,
+        TestLoader failure (testem waits forever after those), no test result for `stall` seconds, or `timeout`
+        seconds in all. Whatever ends the run,
         the in-container ember test and Chrome are killed.
         """
         self.kill_tests()
@@ -1128,6 +1140,7 @@ class PrometheusTestContainer(CopiedSourceContainer):
         threading.Thread(target=pump, daemon=True).start()
         logf = open(log, "w", encoding="utf-8") if log else None
         started, stuck_since, reason = time.time(), None, None
+        last_result, last_line = started, None
         try:
             while True:
                 try:
@@ -1144,11 +1157,17 @@ class PrometheusTestContainer(CopiedSourceContainer):
                         logf.flush()
                     if HANG_MARKER.search(line) and stuck_since is None:
                         stuck_since = time.time()
+                    if RESULT_LINE.match(line):
+                        last_result, last_line = time.time(), line.strip()
                 if stuck_since and time.time() - stuck_since > STUCK_GRACE:
                     reason = "a QUnit global failure / test load failure or an unmatched filter; testem would wait forever"
                     break
+                if time.time() - last_result > stall:
+                    reason = (f"no test result for {stall}s (stalled; PROMETHEUS_TEST_STALL in p4m.env); last result: "
+                              f"{last_line[:200] if last_line else 'none yet'}")
+                    break
                 if time.time() - started > timeout:
-                    reason = f"ember test did not finish within {timeout}s"
+                    reason = f"ember test did not finish within {timeout}s (PROMETHEUS_TEST_TIMEOUT in p4m.env)"
                     break
         except KeyboardInterrupt:
             reason = "interrupted"

@@ -90,8 +90,12 @@ dev-tools/ai/ai sync --all              # every repo's dev to origin, branches u
 - The launchers set `MSYS_NO_PATHCONV=1`, so `--filter "/idea/i"` reaches QUnit unchanged from Git Bash. A filter
   that looks like a converted Windows path is rejected.
 - `ember test` is stopped (and its Chrome killed in the container) when nothing matches the filter, a QUnit
-  global/load failure is reported, it exceeds 15 minutes, or the run is interrupted. A new run first clears
-  leftovers of an earlier one.
+  global/load failure is reported, no test result has arrived for 5 minutes, counted from the start of the run
+  (`PROMETHEUS_TEST_STALL` in p4m.env, seconds), it runs past 40 minutes in all (`PROMETHEUS_TEST_TIMEOUT`), or the
+  run is interrupted. The stop message names the limit (and the last result seen). A slow host isn't stopped while
+  tests keep finishing. Talos gives Prometheus runs a 60-minute Bash cap (talos/config.json `repoSettings`), above
+  the backstop plus lint. A new run first clears leftovers of an earlier one. An unfiltered run uses 4 browsers
+  (`PROMETHEUS_TEST_PARALLEL`) in a 9g container (`PROMETHEUS_TEST_MEMORY`).
 
 ## Guard hooks (`hooks/guard.py`)
 PreToolUse hook on Bash and Read, wired in the workspace `.claude/settings.json`. It redirects, never truncates:
