@@ -1843,11 +1843,25 @@ def _test_checkout(args, repo: str, doing: str | None = "testing") -> Path:
 
 
 def _test_parallel() -> int:
-    """Browsers of an unfiltered Prometheus run: PROMETHEUS_TEST_PARALLEL in p4m.env, default 2 (1 = ember test)."""
+    """Browsers of an unfiltered Prometheus run: PROMETHEUS_TEST_PARALLEL in p4m.env, default 4 (1 = ember test)."""
     raw = settings().get("PROMETHEUS_TEST_PARALLEL", str(testenv.PROMETHEUS_PARALLEL))
     if not raw.strip().isdigit() or int(raw) < 1:
-        raise ValueError(f"PROMETHEUS_TEST_PARALLEL: not a browser count: {raw!r} (e.g. 2)")
+        raise ValueError(f"PROMETHEUS_TEST_PARALLEL: not a browser count: {raw!r} (e.g. {testenv.PROMETHEUS_PARALLEL})")
     return int(raw)
+
+
+def _test_seconds(name: str, default: int) -> int:
+    """A Prometheus test time limit in seconds from p4m.env (PROMETHEUS_TEST_STALL / PROMETHEUS_TEST_TIMEOUT)."""
+    raw = settings().get(name, str(default))
+    if not raw.strip().isdigit() or int(raw) < 1:
+        raise ValueError(f"{name}: not a number of seconds: {raw!r} (e.g. {default})")
+    return int(raw)
+
+
+def _test_limits() -> dict[str, int]:
+    """run_tests' stall and timeout from p4m.env (testenv's defaults when unset)."""
+    return {"stall": _test_seconds("PROMETHEUS_TEST_STALL", testenv.TEST_STALL),
+            "timeout": _test_seconds("PROMETHEUS_TEST_TIMEOUT", testenv.TEST_TIMEOUT)}
 
 
 def _test_container(base: str, src: Path, dest: str, wait_port: int | None = None) -> str:
@@ -2058,6 +2072,7 @@ def cmd_test(args) -> int | None:
             box = testenv.PrometheusTestContainer(
                 src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY),
                 parallel=_test_parallel())
+            limits = _test_limits()
         except ValueError as e:
             raise P4MError(str(e))
         fixing = t == "lint" and (args.clean_todo or args.prune or args.styles)
@@ -2080,7 +2095,7 @@ def cmd_test(args) -> int | None:
             if not built:
                 raise P4MError(message)
             info(f"{len(changed)} file(s) synced, {message}")
-            rc = box.run_tests(args.filter)
+            rc = box.run_tests(args.filter, **limits)
         sys.exit(rc)
     if t == "ares":
         if not is_running("ares-dev"):

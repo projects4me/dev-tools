@@ -97,5 +97,23 @@ class PrepareCommandTest(unittest.TestCase):
         prepare.assert_called_once_with(self.checkout.resolve())
 
 
+class TestLimitsTest(unittest.TestCase):
+    """PROMETHEUS_TEST_STALL / PROMETHEUS_TEST_TIMEOUT in p4m.env."""
+
+    def test_default_when_unset(self):
+        with mock.patch.object(p4m, "settings", return_value={}):
+            self.assertEqual(p4m._test_seconds("PROMETHEUS_TEST_STALL", testenv.TEST_STALL), testenv.TEST_STALL)
+
+    def test_value_from_settings(self):
+        with mock.patch.object(p4m, "settings", return_value={"PROMETHEUS_TEST_TIMEOUT": " 5400 "}):
+            self.assertEqual(p4m._test_seconds("PROMETHEUS_TEST_TIMEOUT", testenv.TEST_TIMEOUT), 5400)
+
+    def test_bad_value_is_refused(self):
+        for raw in ("", "0", "ten", "-5"):
+            with mock.patch.object(p4m, "settings", return_value={"PROMETHEUS_TEST_STALL": raw}), \
+                    self.assertRaises(ValueError):
+                p4m._test_seconds("PROMETHEUS_TEST_STALL", testenv.TEST_STALL)
+
+
 if __name__ == "__main__":
     unittest.main()
