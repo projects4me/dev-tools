@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import baseline, results, testmap
+from . import baseline, flaky, results, testmap
 from .common import (STATE_DIR, WORKSPACE, announce_checkout, base_branch, checkout_state_file, config, git,
                      kill_tree, p4m, repo_dir, require_matching_workspace, say)
 
@@ -551,6 +551,34 @@ def run_suite(repo, suite, src, targets=None, slot=None):
             "unittest": lambda: devtools(src)}[suite]()
 
 
+def recheck_filter(repo, suite, names):
+    """The run_suite targets that re-run only `names` of `suite` on the base; {} for a suite that runs whole (phpunit);
+    None for a suite whose names can't be filtered back reliably (ember, lint), which is not re-run. The api filter is
+    plain text with `|` for OR, not a regex: case ids are slugs, and a case it matches beyond the names is ignored."""
+    if repo == "gaia" and suite == "api":
+        return {"api": "|".join(names)}
+    if repo == "gaia" and suite == "phpunit":
+        return {}
+    if repo == "mnemosyne" and suite == "mnemosyne":
+        return {"mnemosyne": "/" + "|".join(re.escape(n) for n in names) + "/"}
+    return None
+
+
+def flaky_failures(repo, sha, runs, base, slot=None):
+    """The failures in `runs` that fail again on a re-run of base commit `sha` (flaky.confirm records them there)."""
+    def rerun(suite, src, names):
+        targets = recheck_filter(repo, suite, names)
+        return None if targets is None else run_suite(repo, suite, src, targets, slot=slot)
+    return flaky.confirm(repo, sha, runs, lambda suite: known_failures(repo, suite) | set(base.get(suite, [])), rerun)
+
+
+def failure_label(name, known, flaky_names, sha):
+    """What a FAIL line says after the name: known, flaky on the base (re-run there), or unexpected."""
+    if name in flaky_names:
+        return f"(known: flaky on base, failed again on a re-run of {sha[:8]})"
+    return "(known)" if name in known else "<-- unexpected"
+
+
 # --- targeting -----------------------------------------------------------------------------------
 
 def targets_for(repo, src):
@@ -728,9 +756,9 @@ def _run_and_record(args, repo, src, targets, full, suites):
         fixture.write_bytes(committed)           # leave the tree as it was; the harness output is the bug
 
     sha = git(repo, "merge-base", "HEAD", f"origin/{base_branch(repo)}", check=False) or ""
-    # A mnemosyne --filter run on a clean checkout of the base commit (Talos test-base) is not excused by that commit's
-    # own baseline: it asks whether the tests fail there.
-    on_base = bool(args.filter) and repo == "mnemosyne" and baseline.is_clean_base(repo, sha)
+    # A --filter run on a clean checkout of the base commit (Agamemnon's test-base) is not excused by any baseline: it
+    # asks whether the tests fail there (adt-5492; mnemosyne only before, so a Gaia test-base passed what dev fails).
+    on_base = bool(args.filter) and baseline.is_clean_base(repo, sha)
     if on_base:
         say("clean checkout of the base commit: its baseline is not applied (only config.json knownFailures)")
     base = baseline.load(repo, sha) if sha and not on_base else {}
@@ -739,6 +767,11 @@ def _run_and_record(args, repo, src, targets, full, suites):
     if suspects and sha and not on_base and not args.no_baseline and repo != "dev-tools":
         base = baseline.require(repo, sha, suspects, lambda suite, wt: run_suite(repo, suite, wt, slot=slot))
 
+    flaky_names = set()
+    if sha and not on_base and not args.no_baseline and repo != "dev-tools":
+        flaky_names = flaky_failures(repo, sha, runs, base, slot)
+        base = baseline.load(repo, sha) if flaky_names else base      # recorded in sha's baseline
+
     ok, lines = True, []
     for r in runs:
         known = known_failures(repo, r.suite) | set(base.get(r.suite, []))
@@ -746,7 +779,7 @@ def _run_and_record(args, repo, src, targets, full, suites):
         lines.append(r.summary + ("" if suite_ok or r.summary.startswith("no summary") else
                                   f"  (exit {r.rc}; see {r.log})"))
         for f in r.failures:
-            lines.append(f"  FAIL {f}" + ("  (known)" if f in known else "  <-- unexpected"))
+            lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha))
         ok &= suite_ok
     if drifted:
         lines.append(f"FAIL {FIXTURE_DRIFT}")

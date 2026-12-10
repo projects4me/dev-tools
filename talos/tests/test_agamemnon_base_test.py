@@ -176,6 +176,32 @@ class BaseTestFailedTest(base.AgaTest):
         with self.assertRaisesRegex(Refused, "run test-base first"):
             self.run_verb("file-bug", dict(BUG))
 
+    def test_a_failure_of_another_test_in_the_run_does_not_fail_the_named_tests(self):
+        # A Gaia --filter narrows only the api suite; phpunit runs whole on the base and may fail elsewhere (adt-5492).
+        self.test_result = [(False, "phpunit: Tests: 9, Failures: 1\n"
+                                    "  FAIL Gaia\\Tests\\Other::testX  <-- unexpected\nRESULT: FAIL")]
+        out = self.run_verb("test-base", {"tests": TESTS[0]})
+        self.assertTrue(out["passed"])
+
+    def test_a_named_api_case_the_filter_never_ran_is_no_verdict(self):
+        self.test_result = [(False, "api client: 0 passed, 0 failed, 0 skipped\nphpunit: Tests: 9, Failures: 1\n"
+                                    "  FAIL Gaia\\Tests\\Other::testX  <-- unexpected\nRESULT: FAIL")]
+        with self.assertRaisesRegex(Refused, "says nothing about the base"):
+            self.run_verb("test-base", {"tests": "docassist-create-ares-unavailable"})
+        with self.assertRaisesRegex(Refused, "run test-base first"):
+            self.run_verb("file-bug", dict(BUG))
+
+    def test_a_suite_without_a_summary_is_no_verdict(self):
+        self.test_result = [(False, "no summary (see log)\n  FAIL Gaia\\Tests\\Other::testX  <-- unexpected")]
+        with self.assertRaisesRegex(Refused, "says nothing about the base"):
+            self.run_verb("test-base", {"tests": TESTS[0]})
+
+    def test_a_named_test_on_a_fail_line_fails_on_the_base(self):
+        self.test_result = [(False, f"api client: 1 failed\n  FAIL {TESTS[1]}  <-- unexpected\n"
+                                    "  FAIL other  (known: flaky on base, failed again on a re-run of abc12345)\n")]
+        out = self.run_verb("test-base", {"tests": ", ".join(TESTS)})
+        self.assertFalse(out["passed"])
+
     def test_test_base_needs_test_names(self):
         with self.assertRaisesRegex(Refused, "--tests"):
             self.run_verb("test-base", {"tests": " , "})

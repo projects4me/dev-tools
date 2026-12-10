@@ -64,6 +64,17 @@ def load(repo, sha):
     return _commits(repo).get(sha, {})
 
 
+def recent_failures(repo, suite, exclude):
+    """{test name: newest base commit it failed on} for `suite` over the recorded base commits other than `exclude`:
+    the candidates worth re-running on the base (`confirm`) before a branch failure is called new."""
+    found = {}
+    for sha, suites in _commits(repo).items():       # oldest first: a newer commit overwrites an older one
+        if sha != exclude:
+            for name in suites.get(suite) or []:
+                found[name] = sha
+    return found
+
+
 def is_clean_base(repo, sha):
     """Whether the checkout is the base commit `sha` itself with no tracked change: its failures are the base's, so
     its own baseline would excuse every one of them."""
