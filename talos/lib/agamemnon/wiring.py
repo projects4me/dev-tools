@@ -17,13 +17,10 @@ from ..orchestrator.routes import merge_routes
 from ..registry import load_agents
 from ..tracker import Tracker, read_env_file
 from . import branch_update, premise
+from .limits import TEST_TIMEOUT
 from .tool import PUSH_REMOTE, Ports, Settings
 
 AGENT = "agamemnon"
-
-
-TEST_TIMEOUT = 1800     # seconds for `ai test <repo> --changed|--filter|--suite` before resolve-conflict, test-base or
-                        # lint-base gives up
 
 
 def _run(argv, cwd, args, env=None, check=True):

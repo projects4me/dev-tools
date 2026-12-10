@@ -55,7 +55,10 @@ comments and `talos agamemnon log` are how the owner reviews what you did.
   - **First time**: `update-workspace` (merges the base into the issue's branch in its workspace, nothing pushed),
     then `retry`, so the worker runs the suite again on the updated branch. Retry once only.
   - **Already up to date** (`update-workspace` refuses, or an earlier comment of yours shows the update and retry):
-    `test-base --tests "<name>, <name>"`, which runs them on a clean throwaway checkout of the base branch.
+    `test-base --tests "<name>, <name>"`, which runs them on a clean throwaway checkout of the base branch. It can
+    take a long time on this host: run it (and `lint-base`) in the foreground and wait for it; your Bash calls may
+    run as long as it needs without a timeout argument. Never in the background. Its verdict is about the named
+    tests only; other suites the run includes do not count.
   - **Fails on the base**: `file-bug` with the test as `--signature` (it links the open bug when one is already
     filed), then `hold-until-done` on that bug; once it is done the base is merged into the workspace and the issue
     goes back to the worker.

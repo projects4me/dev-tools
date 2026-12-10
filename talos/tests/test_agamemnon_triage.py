@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import db, registry, sessions  # noqa: E402
-from lib.agamemnon import journal, premise, triage  # noqa: E402
+from lib.agamemnon import journal, limits, premise, triage  # noqa: E402
 from lib.orchestrator import policy  # noqa: E402
 from lib.orchestrator.keeper import BranchKeeper  # noqa: E402
 from lib.orchestrator.merging import MergeSweeper  # noqa: E402
@@ -255,6 +255,18 @@ class TriageTest(unittest.TestCase):
         self.assertIn("--strict-mcp-config", cmd)
         self.assertEqual((cmd[cmd.index("--max-turns") + 1], cmd[cmd.index("--max-budget-usd") + 1]), ("40", "2.0"))
         self.assertTrue(triage.OUTCOME_SCHEMA.is_file() and triage.ROLE_PROMPT.is_file())
+
+    def test_the_session_bash_cap_outlasts_test_base(self):
+        # test-base / lint-base run `ai test` for up to limits.TEST_TIMEOUT; the session's Bash call must not be cut
+        # off first (Claude's default cap is 600 s), and needs no timeout argument from the model to wait that long.
+        runs = []
+        settings = SimpleNamespace(aga_max_turns=5, aga_max_cost_usd=1.0)
+        triage.launcher("claude", "agamemnon", settings, Path("."),
+                        lambda cmd, env, *a, **kw: runs.append(env))("text", "opus", 7, 5469)
+        env = runs[0]
+        self.assertEqual(env["AGA_INCIDENT"], "7")
+        for key in ("BASH_MAX_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS"):
+            self.assertGreater(int(env[key]), limits.TEST_TIMEOUT * 1000, key)
 
     # -- where the orchestrator offers incidents -------------------------------------------
 

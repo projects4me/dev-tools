@@ -19,7 +19,7 @@ from ..config import TalosError
 from ..policy import BASE_TEST_FAILED
 from ..tracker import LinkRefused
 from ..orchestrator import state as orchestrator_state
-from . import branch_update, bugs, conflicts, journal, lint, narrative, verbs
+from . import branch_update, bugs, conflicts, journal, lint, narrative, verbs, verdict
 from .classifier import BASE_LINT_FAILED
 from .verbs import Refused
 
@@ -549,6 +549,11 @@ class Aga:
         repo = self.repo()
         sha, passed, output = self._on_base(repo, "the tests",
                                             lambda folder: self.p.test_filter(folder, repo, _filter(tests)))
+        passed = verdict.named(tests, passed, output)
+        if passed is None:
+            raise Refused("the run on the base failed only on other tests and shows no result for the named ones "
+                          "(the filter matched none, or a suite reported no summary), so this says nothing about the "
+                          "base:\n" + "\n".join((output or "").splitlines()[-TEST_LINES:]))
         state = {"base": workspaces.base_branch(repo), "sha": sha, "tests": tests, "passed": bool(passed)}
         tail = "\n".join((output or "").splitlines()[-TEST_LINES:])
         return Act({"issue": self.number, **state, "output": tail}, {}, state, {"op": "none"},

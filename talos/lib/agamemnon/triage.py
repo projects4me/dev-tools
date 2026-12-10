@@ -18,11 +18,14 @@ from pathlib import Path
 
 from ..config import TALOS_DIR, TalosError, log
 from . import classifier, journal, packet
+from .limits import SESSION_BASH_TIMEOUT_MS
 
 OUTCOME_SCHEMA = TALOS_DIR / "schema" / "agamemnon-outcome.json"
 ROLE_PROMPT = TALOS_DIR / "agents" / "agamemnon" / "role.md"
 AGA = "dev-tools/agamemnon/aga"
 INCIDENT_ENV = "AGA_INCIDENT"
+# the session waits out test-base and lint-base without a timeout argument (limits.SESSION_BASH_TIMEOUT_MS)
+SESSION_ENV = {key: str(SESSION_BASH_TIMEOUT_MS) for key in ("BASH_MAX_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS")}
 REVIEW_STATUS = "in_review"
 RESOLVED, OWNER, DECLINED = "resolved", "owner", "declined"
 HANDBACK, MERGE, CONFLICT = "handback", "merge", "conflict"     # where an incident comes from
@@ -264,12 +267,13 @@ class Triage:
 
 def launcher(claude, agent_name, settings, workspace, run, env=None):
     """launch(prompt, model, incident id, issue) for real sessions: claude in the workspace root (where
-    dev-tools/agamemnon/aga is), AGA_INCIDENT naming the incident, the raw output in state/logs (runner.run)."""
+    dev-tools/agamemnon/aga is), AGA_INCIDENT naming the incident, the raw output in state/logs (runner.run). The
+    session's Bash cap (SESSION_ENV) overrides any in `env`: it must outlast test-base."""
     role = ROLE_PROMPT.read_text(encoding="utf-8")
     schema = json.loads(OUTCOME_SCHEMA.read_text(encoding="utf-8"))
 
     def launch(text, model, incident, issue):
         cmd = command(os.fspath(claude), model, settings.aga_max_turns, settings.aga_max_cost_usd, role, schema)
-        return run(cmd, {**os.environ, **(env or {}), INCIDENT_ENV: str(incident)}, agent_name, issue, text,
-                   cwd=workspace)
+        session_env = {**os.environ, **(env or {}), **SESSION_ENV, INCIDENT_ENV: str(incident)}
+        return run(cmd, session_env, agent_name, issue, text, cwd=workspace)
     return launch
