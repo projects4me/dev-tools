@@ -9,8 +9,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import (memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner, runtime_check, sessions,
-               workspaces)
+from . import (live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner, runtime_check,
+               sessions, workspaces)
 from .dependency_gate import DependencyGate
 from .registry import Action
 from .usage_pause import UsagePause
@@ -65,10 +65,14 @@ class Dispatcher:
         self.user_id = tracker.user_id()
         self._queue = pool.RunQueue()
         self.leases = pool.LeaseFile(lease_file(agent.name))
-        # only gaia suites use test slots (adt-4159); a single worker needs none and keeps the shared pr4m_test
-        slots = (agent.test_slots or agent.max_parallel) if agent.max_parallel > 1 else 0
-        self._gate = pool.Gate(slots, agent.max_parallel_by_repo, agent.max_parallel_by_model,
-                               on_change=self.leases.write, slot_repos={SLOT_REPO})
+        self._live = live_limits.LiveLimits(agent)      # _live() -> the agent's pool.Limits now (live)
+        self._applied = live_limits.of(agent)           # the limits the gate and the workers follow
+        self._limit_watchers = []                       # called with new limits (the step runner's threads)
+        self._apply_lock = threading.Lock()
+        self._gate = pool.Gate(on_change=self.leases.write, slot_repos={SLOT_REPO})   # only gaia suites use slots
+        self._gate.set_limits(self._applied)
+        self._workers = pool.Workers(f"worker-{agent.name}", self._loop)
+        self._stopped = threading.Event()
         self._pending = set()
         self._lock = threading.Lock()
         self._pause = UsagePause()  # no dispatching while a Claude usage limit holds
@@ -222,17 +226,57 @@ class Dispatcher:
 
     def stop(self):
         """Release workers waiting out a usage-limit or Docker hold."""
+        self._stopped.set()
         self._pause.stop()
         self._docker.stop()
 
     def start(self):
-        for n in range(self.agent.max_parallel):
-            threading.Thread(target=self._loop, name=f"worker-{self.agent.name}-{n + 1}", daemon=True).start()
+        self._workers.resize(self.current_limits().max_parallel)
         threading.Thread(target=self._release_loop, name=f"release-{self.agent.name}", daemon=True).start()
+        threading.Thread(target=self._limits_loop, name=f"limits-{self.agent.name}", daemon=True).start()
+
+    # -- live limits -------------------------------------------------------------------------
+
+    LIMITS_CHECK_SECONDS = 15   # how often the config files are checked for new limits
+    IDLE_CHECK_SECONDS = pool.IDLE_CHECK_SECONDS
+
+    def watch_limits(self, watcher):
+        """watcher(limits) is called with each new pool.Limits (after the dispatcher's own workers follow them)."""
+        self._limit_watchers.append(watcher)
+
+    def apply_limits(self):
+        """Take the limits the config files hold now: the gate's caps change at once (a raised one starts waiting
+        runs, a lowered one only holds new ones), and the worker threads grow or, when idle, shrink to maxParallel."""
+        with self._apply_lock:      # one apply at a time, so older limits are never applied last
+            limits = self._live()
+            if self._stopped.is_set() or limits == self.current_limits():
+                return
+            self._gate.set_limits(limits)
+            self._workers.resize(limits.max_parallel)
+            for watcher in self._limit_watchers:
+                watcher(limits)
+            with self._lock:        # only once applied: a failed apply is retried on the next check
+                self._applied = limits
+
+    def current_limits(self):
+        """The pool.Limits the gate and the workers follow now."""
+        with self._lock:
+            return self._applied
+
+    def _limits_loop(self):
+        while not self._stopped.wait(self.LIMITS_CHECK_SECONDS):
+            try:
+                self.apply_limits()
+            except Exception as e:      # never let a bad read stop the watch
+                log(f"limits check failed: {e}", self.agent.name)
 
     def _loop(self):
         while True:
-            job = self._queue.get(self._rank)
+            if self._workers.retire():      # maxParallel was lowered: this idle thread is one too many
+                return
+            job = self._queue.get(self._rank, timeout=self.IDLE_CHECK_SECONDS)
+            if job is None:
+                continue
             number, source, reconcile = job
             requeue = False
             try:

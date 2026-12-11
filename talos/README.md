@@ -422,12 +422,16 @@ their events), and an env file with its `GAIA_*` credentials.
 | `resumeMaxIdleMinutes` | resume a session only if its last run ended this recently (0 = always; default 55) |
 | `dependencyDoneStatuses` | statuses a blocking issue (a Gaia `blocks` link source) must be in before the dependent issue starts (case-insensitive; default `["done", "closed"]`) |
 | | Dependency gating survives restarts: the held issues (`dependency_holds` in talos.db) are loaded at start and re-checked on reconcile; an issue the worker itself held skips the last-modifier check, one Talos has never seen does not |
-| `maxParallel` | worker threads: issues run at once, each in its own workspace and test slot (default 1) |
-| `maxParallelByRepo`, `maxParallelByModel` | caps on runs at once per repo and per model (model default `{"opus": 1}`) |
-| `testSlots` | test slots leased among the runs (default `maxParallel`; at most `TEST_SLOTS` in `p4m.env`) |
+| `maxParallel` | **live**: worker threads: issues run at once, each in its own workspace and test slot (default 1) |
+| `maxParallelByRepo`, `maxParallelByModel` | **live**: caps on runs at once per repo and per model (model default `{"opus": 1}`) |
+| `testSlots` | **live**: test slots leased among the runs (default `maxParallel`; at most `TEST_SLOTS` in `p4m.env` as it was when Talos started) |
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
+
+**Live settings.** The settings marked **live** take effect while `talos run` is running (see
+[Parallel runs](#parallel-runs)); every other one is read at startup, and a change to it is logged once as
+"needs a restart (talos restart --when-idle)". Agamemnon's `autoMergeMilestones` is live too.
 
 `config.json`: `hermesUrl`, `claudeBin` (empty = PATH, then the newest VS Code extension binary), `nodeBin`,
 `reconnectSeconds`. `config.local.json` (git-ignored) overrides any of them per engineer.
@@ -940,6 +944,16 @@ in, first out; an issue already queued or running is never queued twice. Before 
 slot under the repo and model caps, then leases a test slot: `P4M_TEST_SLOT` is set in its environment and
 `ai test gaia` runs in that slot (`--slot` overrides). The lease is released when the run ends. A ship session or an
 escalation re-run leases again. `talos status` lists every run in flight with its repo and slot.
+
+The limits are live (`lib/live_limits.py`): every 15 s the dispatcher checks whether `agent.json` or
+`agent.local.json` changed (for a Gaia-declared agent, the template's files) and applies `maxParallel`,
+`maxParallelByRepo`, `maxParallelByModel` and `testSlots` at its next decision, logging each change
+(`maxParallelByRepo.prometheus 1 -> 2`). A raised cap admits the runs waiting for it at once, and a higher
+`maxParallel` starts the extra worker threads (and step threads, for `dispatch: workflow`). A lowered one never stops
+or interrupts a run in flight: new runs wait until the agent is under it, and the surplus threads exit once idle.
+`maxParallel` also caps the runs at once across the issue and step threads. A file that can't be read, is half-saved
+or holds an invalid value (including `testSlots` above `TEST_SLOTS` in `p4m.env` as it was at start) keeps the limits
+in force and says why, once.
 
 Shared files: `ai/state/timers.json` is changed under a lock (`state/timers.lock`). Browser checks against the shared
 dev stack (gaia-dev, Prometheus on :4200) take turns with `dev-tools/ai/ai devstack -- <command>`.

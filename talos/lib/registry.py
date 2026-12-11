@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
+from .pool import Limits
 from .config import AGENTS_DIR, DEV_TOOLS, LOCAL_DIR, TalosError, log
 
 sys.path.insert(0, str(DEV_TOOLS / "installer"))
@@ -244,6 +245,58 @@ def read_auto_merge_milestones(name):
         raise TalosError(f"{name}: agent config not readable: {e}") from e
 
 
+LIMIT_KEYS = ("maxParallel", "maxParallelByRepo", "maxParallelByModel", "testSlots")   # live (live_limits.py)
+
+
+def _count(value):
+    """A limit as an int; true/false (JSON booleans are ints in Python) are refused."""
+    if isinstance(value, bool):
+        raise TypeError(f"{value!r} is not a number")
+    return int(value)
+
+
+def parse_limits(path, raw, available):
+    """The scheduling limits of an issues agent's merged settings, validated; `available()` -> the TEST_SLOTS that
+    testSlots may not exceed (testslots.SlotError when p4m.env can't say)."""
+    try:
+        max_parallel = max(1, _count(raw.get("maxParallel", 1)))
+        by_repo = {str(k): _count(v) for k, v in raw.get("maxParallelByRepo", {}).items()}
+        by_model = {str(k): _count(v) for k, v in raw.get("maxParallelByModel", {"opus": 1}).items()}
+        test_slots = _count(raw.get("testSlots", 0))
+    except (AttributeError, TypeError, ValueError, OverflowError) as e:
+        raise TalosError(f"{path}: maxParallel and testSlots must be numbers, maxParallelByRepo and "
+                         f"maxParallelByModel objects of numbers ({e})")
+    if test_slots > 0:
+        try:
+            slots = available()
+        except testslots.SlotError as e:
+            raise TalosError(f"{path}: {e}")
+        if test_slots > slots:
+            raise TalosError(f"{path}: testSlots is {test_slots} but TEST_SLOTS in p4m.env is {slots}: "
+                             f"lower testSlots or raise TEST_SLOTS")
+    return Limits(max_parallel, by_repo, by_model, test_slots)
+
+
+def settings_files(agent):
+    """(agent.json, agent.local.json) an issues agent's settings come from: the template's for a Gaia-declared one."""
+    if agent.gaia_agent_id:
+        return GAIA_TEMPLATE, _local_file(GAIA_TEMPLATE.parent.name)
+    return config_files(agent.name)
+
+
+def read_settings(agent):
+    """(path, merged settings) of an issues agent as its files say now (live_limits.py reloads them); TalosError
+    when a file can't be read or isn't a JSON object."""
+    path, local = settings_files(agent)
+    try:
+        raw = _read_merged(path, local)
+    except (AttributeError, OSError, TypeError, ValueError) as e:      # also a file that isn't a JSON object
+        raise TalosError(f"{agent.name}: agent config not readable: {e}") from e
+    if not isinstance(raw, dict):
+        raise TalosError(f"{path}: not a JSON object")
+    return path, raw
+
+
 def load_gaia_template():
     """The machine-local settings every Gaia-declared agent runs with (agents/gaia-runtime/template.json, overlaid
     by its agent.local.json): agent.json's issues-agent keys without the ones Gaia owns. None when there is no
@@ -252,7 +305,7 @@ def load_gaia_template():
         return None
     with open(GAIA_TEMPLATE, encoding="utf-8") as f:
         raw = json.load(f)
-    local = LOCAL_DIR / "talos" / "agents" / GAIA_TEMPLATE.parent.name / "agent.local.json"
+    local = _local_file(GAIA_TEMPLATE.parent.name)
     if local.exists():
         with open(local, encoding="utf-8") as f:
             raw.update(json.load(f))
@@ -288,15 +341,7 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
     dispatch = raw.get("dispatch", "status")
     if dispatch not in DISPATCH:
         raise TalosError(f"{path}: dispatch must be one of {', '.join(DISPATCH)}")
-    test_slots = int(raw.get("testSlots", 0))
-    if test_slots > 0:
-        try:
-            available = installed_test_slots()
-        except testslots.SlotError as e:
-            raise TalosError(f"{path}: {e}")
-        if test_slots > available:
-            raise TalosError(f"{path}: testSlots is {test_slots} but TEST_SLOTS in p4m.env is {available}: "
-                             f"lower testSlots or raise TEST_SLOTS")
+    limits = parse_limits(path, raw, installed_test_slots)
     actions = {status: Action(prompt=a["prompt"], resume=bool(a.get("resume")))
                for status, a in raw["actions"].items()}
     return Agent(
@@ -332,10 +377,10 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
         limits_by_model=dict(raw.get("limitsByModel", {})),
         ship_prompt=raw.get("shipPrompt", ""),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()},
-        max_parallel=max(1, int(raw.get("maxParallel", 1))),
-        max_parallel_by_repo={str(k): int(v) for k, v in raw.get("maxParallelByRepo", {}).items()},
-        max_parallel_by_model={str(k): int(v) for k, v in raw.get("maxParallelByModel", {"opus": 1}).items()},
-        test_slots=test_slots,
+        max_parallel=limits.max_parallel,
+        max_parallel_by_repo=limits.by_repo,
+        max_parallel_by_model=limits.by_model,
+        test_slots=limits.test_slots,
         runner=dict(runner),
         dispatch=dispatch,
         extra={k: raw[k] for k in ("knowledgeMap", "ideaSource") if k in raw},
