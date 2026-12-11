@@ -8,7 +8,7 @@ import json
 import threading
 from datetime import datetime
 
-from .. import sessions, workspaces
+from .. import drain, sessions, workspaces
 from ..config import WORKSPACE, TalosError, log
 from ..policy import ASSIGNEE_EVENT, STATUS_EVENT
 from . import policy
@@ -76,7 +76,8 @@ class Orchestrator:
             if self._stop.is_set():
                 return
             try:
-                self.sweep()
+                with drain.GATE.job():  # a drain holds the sweep: no new assignments, and no merge cut off by the exit
+                    self.sweep()
             except Exception as e:      # one failed sweep never stops the orchestrator; the next one retries
                 log(f"sweep failed: {e}", self.agent.name)
 

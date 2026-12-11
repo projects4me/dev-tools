@@ -135,7 +135,7 @@ def update(root: Path, local_dir: Path, force: bool = False, say=print) -> bool:
                            if (runtime / name / "package-lock.json").exists()):
         install_npm(runtime, say)
     say(f"runtime copy updated {head[:8]} -> {describe(runtime)}")
-    say("restart `talos run` (and the sim/Nestor servers) to load it")
+    say("restart `talos run` (`talos restart --when-idle`) and the sim/Nestor servers to load it")
     return True
 
 

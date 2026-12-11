@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 
 from .. import policy as run_policy
-from .. import runner, workspaces
+from .. import drain, runner, workspaces
 from .. import runs as run_log
 from ..config import DEV_TOOLS, log
 from ..usage_pause import UsagePause
@@ -83,7 +83,8 @@ class EventWorker:
             key, envelope = self._queue.get()
             self._pause.wait()
             try:
-                self.handle(key, envelope)
+                with drain.GATE.job():
+                    self.handle(key, envelope)
             except Exception as e:      # one bad run never stops the queue
                 log(f"{key[0]} {key[1]} failed: {e}", self.agent.name)
                 store.update(self.agent.name, key, self.store_path, status=store.FAILED, ended_at=_iso(_now()),
