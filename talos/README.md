@@ -22,6 +22,8 @@ dev-tools/talos/talos enroll                   # register Talos in Gaia as a run
 dev-tools/talos/talos run [--dry-run]          # listen until Ctrl+C (Windows: talos.cmd)
 dev-tools/talos/talos dispatch odysseus 3714 [--dry-run]   # work one issue now, as if just assigned
 dev-tools/talos/talos status [--steps 20]                  # what is running now (issues, idea turns) + the latest steps
+dev-tools/talos/talos restart --when-idle [--update-runtime]  # drain, then restart (see "Restart when idle")
+dev-tools/talos/talos restart --cancel                     # end a drain without restarting
 dev-tools/talos/talos runs [--issue 3714] [--limit 50]     # per-run stats (issues and idea turns): model, outcome, cost, turns, context
 dev-tools/talos/talos reset odysseus 3714 [--model]        # after a manual look: fresh iteration allowance
 dev-tools/talos/talos clean 3714 [--force]                 # issue finished: remove its .runs/issue-N workspace
@@ -33,6 +35,36 @@ Only one `talos run` per workspace (`--dry-run` too): a second one exits with "T
 
 `--dry-run` decides and logs everything but never starts Claude or writes to the tracker. First-time setup:
 `npm install` in this folder (the listener needs `socket.io-client`); `p4m runtime setup` does it for the runtime copy.
+
+### Restart when idle
+
+A setting that isn't live, or a merged dev-tools PR, needs a restart of `talos run`, and stopping it interrupts the
+runs in flight. `talos restart --when-idle` restarts it without that (`lib/drain.py`):
+
+- It writes a request to `state/restart-request.json`; `talos run` sees it within 5 seconds and **drains**: no worker
+  starts a new job (issue runs, workflow steps, idea turns, events runs, orchestrator sweeps), and the running ones
+  finish, an issue run with its fresh ship session and PR hand-off. New assignments wait in their worker; nothing is
+  lost, because every worker picks its work up again when Talos starts (assigned issues, pending steps, unanswered
+  ideas, queued events).
+- With `--update-runtime`, once drained it runs `p4m runtime update` (which refuses while a run is active, so it can
+  only run now). A failed update is logged and Talos restarts on the current copy.
+- Then it exits with code **75**. `talos status` shows `DRAINING (N running)` meanwhile; `talos restart --cancel`
+  withdraws the request and the held jobs start. A request left over when Talos starts (it was stopped while
+  draining) is dropped.
+
+The restart itself is the service manager's: run Talos as a service that restarts it on a non-zero exit. With
+systemd (a user unit, e.g. `~/.config/systemd/user/talos.service`):
+
+```ini
+[Service]
+ExecStart=/path/to/Pr4M/dev-tools/talos/talos run
+Restart=on-failure
+RestartSec=5
+```
+
+On Windows, or when `talos run` is started by hand in a terminal, it only drains: it exits with code 75 and logs
+`restarting: exit 75 ...`; start `talos run` again (a scheduled task or service wrapper with restart on failure
+gives the same behaviour as systemd).
 
 ### Talos as a runtime service client in Gaia
 
@@ -122,7 +154,9 @@ the tooling its agents call therefore run from a separate copy: `<workspace>/.de
   `p4m.env` and `.p4m/`.
 - A merged dev-tools PR takes effect only after `p4m runtime update`: it fast-forwards the copy to `origin/main`
   (and runs `npm ci` when the lock file changed), refusing while `talos.db` lists an active run (`--force` for a
-  stale one) or the copy has local changes. Then restart `talos run`. `p4m runtime status` shows where it is.
+  stale one) or the copy has local changes. Then restart `talos run`
+  (`talos restart --when-idle --update-runtime` waits for the runs to end, updates and restarts in one command;
+  see "Restart when idle"). `p4m runtime status` shows where it is.
 
 #### Runs never change the runtime copy
 

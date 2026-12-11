@@ -8,6 +8,7 @@ import queue
 import threading
 from datetime import datetime
 
+from .. import drain
 from .. import runs as run_log
 from ..config import log
 from . import policy, state
@@ -106,7 +107,8 @@ class IdeaWorker:
         while True:
             job = self._queue.get()
             try:
-                self.handle(job)
+                with drain.GATE.job():
+                    self.handle(job)
             except Exception as e:
                 log(f"idea #{job[1]} {job[0]} failed: {e}", self.agent.name)
             finally:

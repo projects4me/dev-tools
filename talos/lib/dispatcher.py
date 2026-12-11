@@ -15,7 +15,7 @@ from .dependency_gate import DependencyGate
 from .registry import Action
 from .usage_pause import UsagePause
 from .docker_pause import DockerPause
-from . import docker_engine
+from . import docker_engine, drain
 from . import runs as run_log
 from .config import DEV_TOOLS, STATE_DIR, WORKSPACE, TalosError, log
 
@@ -285,7 +285,8 @@ class Dispatcher:
                 self._docker.wait()     # a run already in flight is not touched
                 if self._docker.stopped:
                     return
-                requeue = self.handle(number, reconcile) == policy.LIMITED
+                with drain.GATE.job():      # a drain holds the job here until Talos restarts or it is cancelled
+                    requeue = self.handle(number, reconcile) == policy.LIMITED
             except Exception as e:  # never let one issue stop the worker
                 log(f"#{number} failed in Talos: {e}", self.agent.name)
             finally:

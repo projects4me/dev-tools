@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 
-from . import agent_spec, policy, pool, record_runs
+from . import agent_spec, drain, policy, pool, record_runs
 from .config import TalosError, log
 
 STEP_EVENT = "workflow.agent.run.requested"
@@ -166,7 +166,8 @@ class StepRunner:
             except queue.Empty:
                 continue
             try:
-                self.handle(sid)
+                with drain.GATE.job():
+                    self.handle(sid)
             except Exception as e:  # never let one step stop the worker
                 log(f"step {sid} failed in Talos: {e}", self.agent.name)
             finally:

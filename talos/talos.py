@@ -15,13 +15,13 @@ import urllib.request
 from datetime import datetime
 
 from lib import repo_sync_timer
-from lib import container, db, delegated_tokens, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
+from lib import container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
 from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
 from lib.agamemnon import wiring as agamemnon_wiring
 from lib.claude_cli import ClaudeCli
-from lib.config import LISTENER, STATE_DIR, TALOS_DIR, WORKSPACE, TalosError, claude_bin, log, settings
+from lib.config import LISTENER, LOCAL_DIR, STATE_DIR, TALOS_DIR, WORKSPACE, TalosError, claude_bin, log, settings
 from lib.dispatcher import Dispatcher, lease_file
 from lib.events import setup as events_setup
 from lib.events import store as event_store
@@ -37,6 +37,7 @@ from lib.tracker import Tracker
 
 import filelock  # noqa: E402
 import inuse  # noqa: E402  (installer/: which p4m test containers a run is using)
+import runtime as runtime_copy  # noqa: E402  (installer/: `p4m runtime update`, after a drain)
 import testenv  # noqa: E402  (installer/, put on the path by lib.registry: the p4m test containers the gc removes)
 
 
@@ -108,10 +109,16 @@ def _run(args):
             continue
         dispatchers.append(dispatcher)
     discovery = _discover_gaia_agents(cfg, claude, identity, args) if not args.agent else None
+    drainer = drain.Drainer(STATE_DIR)
+    drainer.clear_stale()
+    code = 0
     try:
-        while True:
-            time.sleep(3600)
+        while drainer.poll() != drain.RESTART:
+            time.sleep(drain.POLL_SECONDS)
+        code = drain.restart(drainer.request, _update_runtime)
     except KeyboardInterrupt:
+        pass
+    finally:
         if repo_sync:
             repo_sync.set()
         if discovery:
@@ -123,7 +130,11 @@ def _run(args):
         for worker in event_workers:
             worker.stop()
         log("stopped")
-    return 0
+    return code
+
+
+def _update_runtime():
+    runtime_copy.update(WORKSPACE, LOCAL_DIR, say=log)
 
 
 def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, router=None):
@@ -244,6 +255,22 @@ def cmd_resume(args):
     return 0
 
 
+def cmd_restart(args):
+    """Ask the running Talos to drain and restart, or withdraw that request."""
+    if args.update_runtime and not args.when_idle:
+        raise TalosError("--update-runtime goes with --when-idle")
+    if args.cancel:
+        print("restart request withdrawn" if drain.cancel(STATE_DIR) else "no restart was requested")
+        return 0
+    if not filelock.is_held(STATE_DIR / RUN_LOCK):
+        raise TalosError("Talos isn't running (`talos run`); nothing to drain")
+    drain.request(STATE_DIR, update_runtime=args.update_runtime)
+    print(f"restart requested: Talos takes no new work within {drain.POLL_SECONDS}s, lets the running work finish, "
+          f"{'updates the runtime copy, ' if args.update_runtime else ''}then exits {drain.RESTART_EXIT} for its "
+          f"service to start it again (`talos status` shows DRAINING; `talos restart --cancel` stops it)")
+    return 0
+
+
 def cmd_dispatch(args):
     """Work one issue now, the same way an assignment event would (no Hermes needed)."""
     cfg = settings()
@@ -296,6 +323,10 @@ def cmd_status(args):
         print(f"RUNNING  {r['agent']} idea {r['issue']} \"{r.get('summary') or ''}\"  on {r.get('model')}"
               f"  since {r.get('started_at') or '?'}")
         _print_live(runner.transcript(r.get("session_id")), args.steps)
+    line = drain.status_line(drain.read_request(STATE_DIR), drain.read_state(STATE_DIR),
+                             filelock.is_held(STATE_DIR / RUN_LOCK))
+    if line:
+        print(line)
     _print_docker()
     _print_docker_holds()
     for repo in repo_sync_timer.stale(repo_sync_timer.drift(), datetime.now()):
@@ -665,6 +696,15 @@ def build_parser():
                                        "latest steps")
     sp.add_argument("--steps", type=int, default=10, help="how many recent steps to show (default 10)")
     sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("restart", help="restart the running Talos once idle: it takes no new work, lets the "
+                                        "running work finish, then exits for its service to start it again")
+    what = sp.add_mutually_exclusive_group(required=True)
+    what.add_argument("--when-idle", action="store_true", help="drain, then restart")
+    what.add_argument("--cancel", action="store_true", help="end a drain without restarting")
+    sp.add_argument("--update-runtime", action="store_true",
+                    help="with --when-idle: run `p4m runtime update` once drained, before the restart")
+    sp.set_defaults(func=cmd_restart)
 
     sp = sub.add_parser("runs", help="per-run stats: model, outcome, cost of the run alone, turns, context size")
     sp.add_argument("--issue", type=int, help="only this issue")
