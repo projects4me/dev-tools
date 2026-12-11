@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -99,6 +100,139 @@ class GateTest(unittest.TestCase):
         lease = gate.acquire(1, "gaia", "sonnet")
         gate.release(lease)
         self.assertEqual([len(s) for s in seen], [1, 0])
+
+
+class LiveGateTest(unittest.TestCase):
+    """Caps changed by set_limits while runs are in flight (live_limits.py)."""
+    blocked = GateTest.blocked
+
+    def test_a_raised_repo_cap_admits_the_waiting_run_at_once(self):
+        gate = pool.Gate(slots=3, by_repo={"prometheus": 1})
+        gate.acquire(1, "prometheus", "sonnet")
+        waiting, t, got = self.blocked(gate, 2, "prometheus", "sonnet")
+        self.assertTrue(waiting)
+        gate.set_limits(pool.Limits(3, {"prometheus": 2}, {}, 3))
+        t.join(2)
+        self.assertEqual([l.issue for l in got], [2])
+
+    def test_a_lowered_cap_keeps_the_runs_in_flight_and_holds_new_ones(self):
+        gate = pool.Gate(slots=3, by_model={"opus": 2})
+        first, second = gate.acquire(1, "gaia", "opus"), gate.acquire(2, "hermes", "opus")
+        gate.set_limits(pool.Limits(3, {}, {"opus": 1}, 3))
+        self.assertEqual([l.issue for l in gate.in_flight()], [1, 2])
+        waiting, t, got = self.blocked(gate, 3, "hermes", "opus")
+        self.assertTrue(waiting)
+        gate.release(first)             # still at the cap of 1
+        t.join(0.3)
+        self.assertEqual(got, [])
+        gate.release(second)            # under it: the held run starts
+        t.join(2)
+        self.assertEqual([l.issue for l in got], [3])
+
+    def test_max_parallel_caps_the_runs_at_once(self):
+        gate = pool.Gate()
+        gate.set_limits(pool.Limits(2, {}, {}, 0))
+        gate.acquire(1, "hermes", "sonnet"), gate.acquire(2, "hermes", "sonnet")
+        waiting, t, got = self.blocked(gate, 3, "hermes", "sonnet")
+        self.assertTrue(waiting)
+        gate.set_limits(pool.Limits(3, {}, {}, 0))
+        t.join(2)
+        self.assertEqual([l.issue for l in got], [3])
+
+    def test_lowered_test_slots_lease_only_the_remaining_ones(self):
+        gate = pool.Gate()
+        gate.set_limits(pool.Limits(3, {}, {}, 3))
+        leases = [gate.acquire(n, "gaia", "sonnet") for n in (1, 2, 3)]
+        gate.set_limits(pool.Limits(3, {}, {}, 2))
+        gate.release(leases[0])         # slot 1 free; slot 3 (now beyond the cap) stays with its run
+        self.assertEqual(gate.acquire(4, "gaia", "sonnet").slot, 1)
+
+    def test_one_worker_leases_no_slot(self):
+        self.assertEqual(pool.Limits(1, {}, {}, 4).slots(), 0)
+        self.assertEqual(pool.Limits(3, {}, {}, 0).slots(), 3)
+        self.assertEqual(pool.Limits(3, {}, {}, 2).slots(), 2)
+
+
+class RunQueueTimeoutTest(unittest.TestCase):
+    def test_get_returns_none_when_nothing_comes_in_time(self):
+        self.assertIsNone(pool.RunQueue().get(timeout=0.05))
+
+    def test_get_with_a_timeout_still_returns_a_queued_item(self):
+        q = pool.RunQueue()
+        q.put((1,), "job")
+        self.assertEqual(q.get(timeout=0.05), "job")
+
+
+class WorkersTest(unittest.TestCase):
+    def setUp(self):
+        self.stop = threading.Event()
+        self.busy = threading.Event()       # set: the threads keep working; clear: they are idle and may retire
+        self.busy.set()
+        self.prefix = self._testMethodName       # threads a previous test left stopping don't count
+        self.workers = pool.Workers(self.prefix, self.loop)
+        self.addCleanup(self.stop.set)
+
+    def loop(self):
+        while not self.stop.is_set():
+            if not self.busy.is_set() and self.workers.retire():
+                return
+            time.sleep(0.01)
+
+    def alive(self):
+        return sorted(t.name for t in threading.enumerate() if t.name.startswith(self.prefix + "-"))
+
+    def wait_for(self, names):
+        deadline = time.monotonic() + 2
+        while self.alive() != names and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return self.alive()
+
+    def wait_for_count(self, count):
+        deadline = time.monotonic() + 2
+        while self.workers.count() != count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)                # and no more retire after that
+        return self.workers.count()
+
+    def test_resize_starts_the_extra_threads(self):
+        self.workers.resize(1)
+        self.workers.resize(3)
+        names = [f"{self.prefix}-{n}" for n in (1, 2, 3)]
+        self.assertEqual(self.wait_for(names), names)
+        self.assertEqual(self.workers.count(), 3)
+
+    def test_threads_that_could_not_start_are_not_counted(self):
+        started = []
+
+        def start(thread):
+            if len(started) == 1:
+                raise RuntimeError("can't start new thread")
+            started.append(thread.name)
+
+        with mock.patch.object(threading.Thread, "start", start):
+            with self.assertRaises(RuntimeError):
+                self.workers.resize(3)
+        self.assertEqual(self.workers.count(), 1)
+
+    def test_a_lower_count_waits_for_busy_threads_then_retires_idle_ones(self):
+        self.workers.resize(3)
+        self.workers.resize(1)
+        time.sleep(0.1)
+        self.assertEqual(self.workers.count(), 3)       # all at work: none stopped
+        self.busy.clear()
+        self.assertEqual(self.wait_for_count(1), 1)
+        deadline = time.monotonic() + 2
+        while len(self.alive()) > 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.alive()), 1)
+
+    def test_raising_again_before_threads_retire_starts_none(self):
+        self.workers.resize(3)
+        self.workers.resize(1)
+        self.workers.resize(2)
+        self.assertEqual(self.workers.count(), 3)
+        self.busy.clear()
+        self.assertEqual(self.wait_for_count(2), 2)
 
 
 class LeaseFileTest(unittest.TestCase):

@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 
-from . import agent_spec, policy, record_runs
+from . import agent_spec, policy, pool, record_runs
 from .config import TalosError, log
 
 STEP_EVENT = "workflow.agent.run.requested"
@@ -102,6 +102,7 @@ class StepRunner:
         self._pending = set()
         self._lock = threading.Lock()
         self._stopped = threading.Event()
+        self._workers = pool.Workers(f"steps-{agent.name}", self._loop)
 
     def stop(self):
         """Take no new steps (the agent left Gaia's list): they stay pending in Gaia; a step running finishes."""
@@ -146,12 +147,24 @@ class StepRunner:
                 log(f"step {step['id']} interrupted, report failed: {e}", self.agent.name)
 
     def start(self):
-        for n in range(self.agent.max_parallel):
-            threading.Thread(target=self._loop, name=f"steps-{self.agent.name}-{n + 1}", daemon=True).start()
+        """maxParallel step threads, following the dispatcher's live limits (a lowered one retires idle threads)."""
+        self.dispatcher.watch_limits(self._follow_limits)
+        self._follow_limits(self.dispatcher.current_limits())
+
+    def _follow_limits(self, limits):
+        if not self._stopped.is_set():      # a stopped runner starts no threads
+            self._workers.resize(limits.max_parallel)
+
+    IDLE_CHECK_SECONDS = pool.IDLE_CHECK_SECONDS
 
     def _loop(self):
         while True:
-            sid = self._queue.get()
+            if self._workers.retire():
+                return
+            try:
+                sid = self._queue.get(timeout=self.IDLE_CHECK_SECONDS)
+            except queue.Empty:
+                continue
             try:
                 self.handle(sid)
             except Exception as e:  # never let one step stop the worker
