@@ -140,6 +140,25 @@ Mnemosyne (`mnemosyne/`, branch `main`, its own `docker-compose.yml`) runs as `m
 
 Firefox uses its own certificate store: set `security.enterprise_roots.enabled = true` in `about:config`.
 
+## Observability stack (opt-in)
+
+`p4m obs up|down|status` runs `p4m-obs`, an all-in-one `grafana/otel-lgtm` container (pinned tag; Grafana with its
+Loki, Tempo and Prometheus datasources plus an OTLP receiver) for developing OpenTelemetry instrumentation. It is
+for development only and is never started by `p4m up`.
+
+- **Routing**, chosen by `OBS_ROUTING` in `p4m.env` (then `p4m hosts` and `p4m obs up`):
+  - `subdomain` (default): `https://grafana.<domain>`;
+  - `path`: `https://<domain>/grafana`. The container gets `GF_SERVER_ROOT_URL` with the prefix and
+    `GF_SERVER_SERVE_FROM_SUB_PATH=true`; the proxy forwards the prefix as is.
+- **OTLP** is reachable only on the docker network: `http://p4m-obs:4318` (HTTP) and `p4m-obs:4317` (gRPC).
+- **Contract for services:** while the stack is up, p4m sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://p4m-obs:4318` in
+  gaia, gaia-test*, hermes, hermes-test, collab, ares and mnemosyne when it creates them (`p4m up <service>` after
+  `p4m obs up`). While it is down the variable is not set: a service treats a missing endpoint as telemetry off.
+- **Data** lives in the named volume `p4m-obs_obs_data`. `p4m obs down` removes the container, the proxy route and the
+  env wiring, not the volume.
+- Check: from a service container, `curl -X POST http://p4m-obs:4318/v1/logs -H 'Content-Type: application/json'
+  -d '{...}'` shows up in Loki (Grafana, Explore).
+
 ## Everyday commands
 
 | Command | What it does |
@@ -290,6 +309,7 @@ the page works through the proxy.
 | `GAIA_XDEBUG_PORT` | 9003 | Xdebug client port (repo uses 9000 = hermes) |
 | `GAIA_XDEBUG_MODE` | debug,develop | Set to `off` for faster requests |
 | `FILE_WATCH_POLLING` | auto | Polling watchers for ember/nodemon/uvicorn (needed on Windows bind mounts) |
+| `OBS_ROUTING` | subdomain | How the proxy serves Grafana of `p4m obs`: `subdomain` or `path` |
 | `DEFAULT_SERVICES` | all | What `p4m up` starts with no args (`all` or `core`) |
 | `TEST_SLOTS` | 2 | Number of Gaia test slots (`p4m test slots`, `--slot K`), 1–16 |
 | `TEST_TEMPLATES` | 3 | Slot templates (one per metadata + seeds) to keep, 1–16; the least recently used is dropped |

@@ -57,6 +57,7 @@ from pathlib import Path
 import devmerge
 import filelock
 import inuse
+import obs
 import runtime
 import testenv
 import testslots
@@ -76,6 +77,8 @@ ENV_FILE = LOCAL_DIR / "p4m.env"
 LOG_DIR = LOCAL_DIR / "logs"
 CERT_DIR = STATE_DIR / "certs"
 PROXY_DIR = STATE_DIR / "proxy"
+OBS_DIR = STATE_DIR / "obs"
+OBS_MARKER = OBS_DIR / "enabled"   # present while `p4m obs up` is in effect: the proxy routes Grafana, services get OTEL env
 GITHUB_ORG = "https://github.com/Projects4Me"
 NETWORK = "backend"
 IS_WINDOWS = os.name == "nt"
@@ -209,6 +212,10 @@ FILE_WATCH_POLLING=auto
 # Optional: MNEMOSYNE_GAIA_ENROLLMENT_TOKEN. Without it (or without the am-enroll change merged in Mnemosyne)
 # the service runs but stays unenrolled with Gaia.
 
+# Local observability stack (`p4m obs up`): how Grafana is routed by the proxy.
+#   subdomain = https://grafana.<domain>   path = https://<domain>/grafana
+OBS_ROUTING=subdomain
+
 # Which services `p4m up` starts with no arguments: all | core
 DEFAULT_SERVICES=all
 
@@ -231,13 +238,32 @@ def svc_url(s: Service) -> str | None:
     return f"https://{fqdn(s.host)}" if s.host else None
 
 
+def obs_enabled() -> bool:
+    return OBS_MARKER.exists()
+
+
+def obs_routing() -> str:
+    try:
+        return obs.routing(settings())
+    except obs.ObsError as e:
+        raise P4MError(str(e))
+
+
 def all_hostnames() -> list[str]:
-    return [fqdn(s.host) for s in SERVICES if s.host]
+    names = [fqdn(s.host) for s in SERVICES if s.host]
+    if obs_enabled():
+        names.append(obs.hostname(domain(), obs_routing()))
+    return names
 
 
 def url_env() -> dict[str, dict[str, str]]:
-    """Every service-to-service URL, derived from P4M_DOMAIN. Single source of truth for
-    the compose overrides and `p4m urls`. The variable names are the ones the repos read."""
+    return {svc: {**env, **obs.service_env(svc, obs_enabled())} for svc, env in base_url_env().items()}
+
+
+def base_url_env() -> dict[str, dict[str, str]]:
+    """Every service-to-service URL, derived from P4M_DOMAIN. The variable names are the ones the repos read.
+    `url_env()` adds the telemetry endpoint on top; together they are the single source for the compose
+    overrides and `p4m urls` (which lists every env var passed to a service)."""
     D = domain()
     return {
         # collab only for gaia-dev: the test Gaias must not notify the dev collab server
@@ -527,6 +553,8 @@ def write_proxy() -> bool:
                 # injected snippet (which uses that port) works through https://app.<domain>
                 extra = f"\treverse_proxy /_lr/* {s.container}:443\n"
             sites.append(f"{fqdn(s.host)} {{\n{extra}\treverse_proxy {s.upstream}\n}}\n")
+    if obs_enabled():
+        sites.append(obs.caddy_site(domain(), obs_routing()))
     # Local CA certs: Caddy's defaults are 12h leaves from a 7-day intermediate, renewed while it runs.
     # After the PC sleeps past a leaf's expiry, HTTPS fails until Caddy's next maintenance pass, so
     # issue long-lived ones instead (same root, so nothing needs re-trusting).
@@ -1564,6 +1592,53 @@ def cmd_down(args) -> None:
         compose(repo, "rm", "-f", *[s.compose for s in svcs])
 
 
+def obs_compose(*args: str, **kw) -> subprocess.CompletedProcess:
+    OBS_DIR.mkdir(parents=True, exist_ok=True)
+    f = OBS_DIR / "docker-compose.yml"
+    if not (args and args[0] == "down" and f.exists()):   # teardown must not depend on a valid OBS_ROUTING
+        text = obs.compose_yml(NETWORK, domain(), obs_routing())
+        if not f.exists() or f.read_text(encoding="utf-8") != text:
+            f.write_text(text, encoding="utf-8", newline="\n")
+    return run(["docker", "compose", "-p", obs.OBS_PROJECT, "--project-directory", str(OBS_DIR), "-f", str(f), *args],
+               **kw)
+
+
+def cmd_obs(args) -> None:
+    ensure_docker(start=args.action == "up")
+    if args.action == "status":
+        state, health = container_state(obs.OBS_CONTAINER)
+        print(f"{obs.OBS_CONTAINER}: {state}{f' ({health})' if health else ''}")
+        if state == "running":
+            print(f"Grafana: {obs.grafana_url(domain(), obs_routing())}   (routing: {obs_routing()})")
+            print(f"OTLP from containers: {obs.OTLP_ENDPOINT} (gRPC {obs.OBS_CONTAINER}:{obs.OTLP_GRPC_PORT})")
+        return
+    if args.action == "up":
+        ensure_network()
+        OBS_DIR.mkdir(parents=True, exist_ok=True)
+        OBS_MARKER.write_text("", encoding="utf-8")
+        try:
+            obs_compose("up", "-d")
+        except Exception:
+            OBS_MARKER.unlink(missing_ok=True)
+            raise
+        try:
+            ensure_proxy()
+        except P4MError:
+            raise
+        except Exception as e:
+            raise P4MError(f"the stack is up but the proxy could not be updated: {e}") from e
+        if not hosts_ok():
+            warn("hosts file lacks the Grafana host - run `p4m hosts`")
+        ok(f"observability stack up: {obs.grafana_url(domain(), obs_routing())}")
+        warn("running services read the OTLP endpoint when created: `p4m up <service>` recreates one")
+        return
+    obs_compose("down", check=False)   # no -v: the data volume stays
+    OBS_MARKER.unlink(missing_ok=True)
+    if is_running(PROXY_CONTAINER):
+        ensure_proxy()
+    ok("observability stack removed (data volume kept); `p4m up <service>` recreates services without the endpoint")
+
+
 def cmd_restart(args) -> None:
     ensure_docker(start=False)
     for repo, svcs in by_repo(resolve_services(args.services)):
@@ -2536,6 +2611,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("configure", help="your settings + the shared Agent Odysseus credentials (re-runnable)",
                        add_help=False)
     s.add_argument("rest", nargs=argparse.REMAINDER); s.set_defaults(fn=cmd_configure)
+
+    s = sub.add_parser("obs", help="opt-in local observability stack (Grafana, Loki, Tempo + OTLP): up|down|status")
+    s.add_argument("action", choices=["up", "down", "status"]); s.set_defaults(fn=cmd_obs)
 
     s = sub.add_parser("mcp", help="register the gaia and mnemosyne MCP servers with Claude Code (idempotent)")
     s.add_argument("action", choices=["register"]); s.set_defaults(fn=cmd_mcp)
