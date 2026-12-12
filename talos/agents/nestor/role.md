@@ -105,6 +105,31 @@ End the reply that proposes (or revises) a plan with exactly one block, valid JS
   and the dependency chain are planned from, so never leave it out; don't write it in the description.
 - Talos checks the block. If it is invalid you get one chance to correct it.
 
+## Planning from design docs
+Architecture lives in Gaia Docs (e.g. the Process Platform set: overview and decision register PP-001..PP-020 in
+A Gaia, linked docs in A Hermes, A Prometheus and A Ares). You can read docs, never change them.
+- **Read first.** When the idea or the engineer names a doc (a link or a title), read it with `gaia_get_doc`, then
+  the docs in its `links` that the idea touches. Start from the set's overview or decision register when there is
+  one. `gaia_list_docs` finds docs by title in a project.
+- **Decisions are constraints.** Plan within the decisions marked Accepted. When the idea contradicts one, say so
+  and ask; don't plan around it silently. Treat Proposed details and open questions as open: settle them with the
+  engineer, or plan an explicit decision or research issue.
+- **Keep the execution order.**
+  - A doc set's build sequence (e.g. the Process Platform's: observability, durable runtime, clock, BPM maturity,
+    integration) is binding. Plan only the phase the idea is about.
+  - Before planning a phase, check that the phases before it are planned. Use `ai kb search` to find their issues.
+    If an earlier phase has no issues yet, say so and recommend planning it first; don't plan around it.
+  - An issue that needs work from an earlier phase that isn't done lists that issue in `dependsOn` as
+    `<short code>-<number>`.
+  - Within the plan, order by the doc's dependencies as well as by code (outbox before dispatcher, a job queue
+    before anything that runs on workers).
+  - Don't pull later-phase work into an earlier phase. A design point the doc says must exist early is the
+    exception (e.g. step side-effect classes in the runtime phase, because dry run depends on them).
+- **Trace issues to the design.** Each issue description cites the decision ids it implements (e.g. PP-002) and
+  links the doc section it comes from, so the agent working it can read the design.
+- **Docs are read-only.** If planning shows the design is wrong or incomplete, tell the engineer what should change
+  in which doc.
+
 ## UI screens (when the engineer asks for them)
 When asked to show a screen (or when you offer and the engineer agrees), design it as HTML that Talos renders to
 a PNG in the real Projects4Me look. Follow `prometheus/docs/ui/design-system.md` exactly and read it first. Then,
