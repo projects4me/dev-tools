@@ -1,6 +1,7 @@
-# gaia-mcp — Projects4Me issues for Claude Code
+# gaia-mcp — Projects4Me issues and docs for Claude Code
 
-An MCP server that lets Claude Code find, create and update Projects4Me issues through Gaia's REST API.
+An MCP server that lets Claude Code find, create and update Projects4Me issues and docs through Gaia's REST API
+(doc content through the docs collab server).
 It signs in as a dedicated Claude user (OAuth2 client_credentials grant), so Gaia's ACL applies to everything it does.
 Pure Python standard library, like `p4m`: nothing to install.
 
@@ -26,6 +27,12 @@ Pure Python standard library, like `p4m`: nothing to install.
 | `gaia_attach_file` | Attach a local screenshot, PDF or text file to an issue (shows in its Files box; max 10 MB) |
 | `gaia_log_time` | Log spent time (default) or an estimate, with a description; a day is 8 hours |
 | `gaia_update_issue` | Change status, priority, type, subject, description, complexity, assignee, milestone, dates or parent |
+| `gaia_list_docs` | A project's docs by title (filter by text the title contains): id, title, owner, locked, last change, link; `page` past the first 100 (`hasMore`) |
+| `gaia_get_doc` | One doc by id: its metadata, saved content as plain text (or `format: html`), `links` (docs it references / relates to) and `backlinks`, each with its `linkId` and the other doc's project |
+| `gaia_create_doc` | Create a doc in a project, owned by me, optionally with Markdown `content` (appended through the collab server) |
+| `gaia_update_doc_content` | Write Markdown into a doc through the collab server: `mode` `replace` (after a checkpoint version) or `append`. ```` ```mermaid ```` fences become diagram blocks |
+| `gaia_link_docs` | Link two docs, across projects too (`source`, `target`, `type` = references / relates); Gaia's refusal (self link, duplicate, missing doc) comes back as its own message |
+| `gaia_unlink_docs` | Remove a doc link by its `link_id` (listed by `gaia_get_doc`) |
 
 Python callers use `Gaia.links_of(number)`, `Gaia.blockers_in_project(project_id)` (`{target number: [source numbers]}` in one query), `Gaia.link_issues(source, target, type)` and `Gaia.unlink(link_id)`; a 422 from Gaia is raised as `GaiaValidationError` (a `GaiaError` with Gaia's message), so a refused link differs from Gaia being down.
 
@@ -37,6 +44,16 @@ because that's what Prometheus renders.
 Talos runs `complex` issues on Opus and `simple` ones on Sonnet. Gaia has no field for it, so it is stored as a
 `Complexity: <value>` line at the end of the description (type the same line in Prometheus to set it by hand).
 Updating the description keeps the existing marker unless the new text has one.
+
+**Doc content** is never written to Gaia directly (Gaia Docs D-017): `gaia_create_doc` and
+`gaia_update_doc_content` send the Markdown with the agent's own token to the collab server's
+`PUT /api/docs/<docId>/content` (Hermes ADR D-041, `hermes/collab/README.md`), which converts it, merges it into
+open editors as the agent's edit and saves it. `COLLAB_URL` names the server (default the local stack,
+`https://collab.local-projects4.me`; set the live one with the live `GAIA_URL`). A refused write (locked doc, no
+`doccontent.update`, content that doesn't fit) leaves the doc as it was and comes back with the server's reason; a
+`409 conflict` on a replace can be sent again. Only a write whose answer was lost or unconfirmed (a timeout, a 5xx, a
+reply that isn't the server's JSON) can have landed; the tool says so, so read the doc with `gaia_get_doc` before
+resending an `append`. Images, attachments and doc hierarchy are not covered.
 
 ## Setup
 
@@ -58,6 +75,8 @@ Updating the description keeps the existing marker unless the new text has one.
 `GAIA_URL` (API) and `GAIA_UI_URL` (Prometheus, for issue links) pick the environment; they default to the local
 p4m stack (`https://api.local-projects4.me`). To work against **live**, point them at the live API and app, and use
 the agent's **live** client id and secret.
+
+`COLLAB_URL` picks the docs collab server the same way.
 
 To keep both, give each its own env file and register two servers; `GAIA_MCP_ENV` names the file to read
 (`dev-tools/ai` honours it too):

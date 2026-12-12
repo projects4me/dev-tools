@@ -11,6 +11,7 @@ Settings come from the environment, or from gaia-mcp.env next to this file (see 
 
 import base64
 import contextlib
+import http.client
 import json
 import mimetypes
 import os
@@ -79,6 +80,18 @@ class GaiaError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)
         self.status = status
+
+
+class UnconfirmedWrite(GaiaError):
+    """A content write whose outcome is unknown (lost answer, unconfirmed reply): it may have landed."""
+
+
+def doc_ref(value):
+    """A doc or doclink id, checked before it goes into a query or a path (Gaia pastes clause values into PHQL)."""
+    ref = str(value or "").strip()
+    if not re.fullmatch(r"[\w-]+", ref):
+        raise GaiaError(f"'{value}' is not a doc id (use the id gaia_list_docs returns).")
+    return ref
 
 
 class GaiaValidationError(GaiaError):
@@ -513,6 +526,70 @@ class Gaia:
     def unlink(self, link_id):
         self.request("DELETE", f"issuelink/{link_id}")
 
+    # -- Docs (Gaia Docs D-017, D-018): reads and links here; content is written through the collab server ----------
+
+    DOC_LINK_TYPES = ("references", "relates")
+
+    def doc(self, doc_id):
+        doc_id = doc_ref(doc_id)
+        found = self.find("doc", f"(Doc.id : {doc_id})", rels="owner", limit=1)
+        if not found or self.is_deleted(found[0]):
+            raise GaiaError(f"Doc {doc_id} was not found or is not visible to {self.email}.")
+        return found[0]
+
+    def doc_content(self, doc_id):
+        """The doc's saved Doccontent row (html, plainText), or None before its first save."""
+        doc_id = doc_ref(doc_id)
+        rows = [r for r in self.find("doccontent", f"(Doccontent.docId : {doc_id})", limit=1)
+                if not self.is_deleted(r)]
+        return rows[0] if rows else None
+
+    def doc_links_of(self, doc_id):
+        """{links, backlinks} of a doc from one doclink read: each the link's id, type and the doc at its other end."""
+        doc_id = doc_ref(doc_id)
+        rows = self.find("doclink", f"((Doclink.sourceDocId : {doc_id}) OR (Doclink.targetDocId : {doc_id}))",
+                         rels="sourceDoc,targetDoc", limit=-1)
+        out = {"links": [], "backlinks": []}
+        for link in rows:
+            if self.is_deleted(link):
+                continue
+            outgoing = link.get("sourceDocId") == doc_id or (link.get("sourceDoc") or {}).get("id") == doc_id
+            other = link.get("targetDoc" if outgoing else "sourceDoc") or {}
+            other_id = other.get("id") or link.get("targetDocId" if outgoing else "sourceDocId")
+            project_id = other.get("projectId") or link.get("targetProjectId" if outgoing else "projectId")
+            out["links" if outgoing else "backlinks"].append({
+                "linkId": link.get("id"), "type": link.get("type"),
+                "doc": {"id": other_id, "title": other.get("title"), "project": self.project_code(project_id)}})
+        return out
+
+    def project_code(self, project_id):
+        """A project's short code by id (the visible projects, read once), else the id itself."""
+        return next((p.get("shortCode") for p in self.projects() if p.get("id") == project_id), project_id)
+
+    def create_doc(self, project_id, title):
+        payload = self.request("POST", "doc", body={"data": {"type": "doc", "attributes": {
+            "projectId": project_id, "ownerId": self.me()["id"], "title": title}}})
+        created = self.flatten(payload)
+        if not created or not created[0].get("id"):
+            raise GaiaError(f"Gaia did not confirm the new doc: {json.dumps(payload)[:1000]}")
+        return created[0]
+
+    def link_docs(self, source_id, target_id, link_type):
+        """`source` references / relates to `target`, possibly in another project; Gaia's refusal (self link,
+        duplicate, missing doc) is a GaiaValidationError."""
+        if link_type not in self.DOC_LINK_TYPES:
+            raise GaiaError(f"Doc link type must be one of {', '.join(self.DOC_LINK_TYPES)}, not '{link_type}'.")
+        source_id, target_id = doc_ref(source_id), doc_ref(target_id)
+        payload = self.request("POST", "doclink", body={"data": {"type": "doclink", "attributes": {
+            "sourceDocId": source_id, "targetDocId": target_id, "type": link_type}}})
+        created = self.flatten(payload)
+        if not created or not created[0].get("id"):
+            raise GaiaError(f"Gaia did not confirm the new doc link: {json.dumps(payload)[:1000]}")
+        return {"linkId": created[0]["id"], "source": source_id, "target": target_id, "type": link_type}
+
+    def unlink_docs(self, link_id):
+        self.request("DELETE", f"doclink/{doc_ref(link_id)}")
+
     # -- Workflow 'Run agent' steps (the agent's runtime claims them and reports their outcome) ----
 
     def actor_step(self, step_id):
@@ -546,6 +623,82 @@ class Gaia:
         if not isinstance(payload, dict) or payload.get("specVersion") != 1:
             raise GaiaError(f"Agent spec {agent_id}: expected specVersion 1, got {json.dumps(payload)[:300]}")
         return payload
+
+
+class Collab:
+    """Doc content writes through the docs collab server (Hermes ADR D-041, Gaia Docs D-017): PUT
+    /api/docs/<docId>/content with the caller's own Gaia token, so the write is the agent's own edit, merged into
+    open editors and saved by the one process that holds the live doc. Never written to Doccontent directly."""
+
+    WRITE_MODES = ("replace", "append")
+    # The collab server's refusals, said for an agent (README "Content writes from API clients").
+    REFUSALS = {
+        "invalid": "the collab server refused the request",
+        "unauthorized": "Gaia refused this server's token",
+        "forbidden": "not allowed (doc.get / doccontent.update, or a locked doc)",
+        "not_found": "the doc was not found or is not visible",
+        "schema_version": "the doc was written by a newer editor than the collab server's",
+        "conflict": "the doc kept changing while its checkpoint was taken; nothing was written, send it again",
+        "suggestion_refused": "it would remove someone else's owner-only suggestion; nothing was written",
+        "too_large": "the content is too large",
+        "invalid_content": "the content does not fit the doc schema",
+        "doc_locked": "the doc is locked",
+        "gaia_unavailable": "Gaia was unreachable; nothing was written",
+        "checkpoint_failed": "Gaia did not take the checkpoint version; nothing was written",
+        "not_saved": "Gaia did not save the content; nothing was written",
+    }
+
+    def __init__(self, gaia, base=None):
+        self.g = gaia
+        self.base = (base or os.environ.get("COLLAB_URL") or "https://collab.local-projects4.me").rstrip("/")
+
+    def _http(self, method, path, body):
+        req = urllib.request.Request(f"{self.base}/{path.lstrip('/')}", data=json.dumps(body).encode(), method=method,
+                                     headers={"Accept": "application/json", "Content-Type": "application/json",
+                                              "Authorization": f"Bearer {self.g.token()}"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.g.timeout, context=self.g.ssl) as resp:
+                raw, status = resp.read().decode("utf-8", "replace"), resp.status
+        except urllib.error.HTTPError as e:
+            raw, status = e.read().decode("utf-8", "replace"), e.code
+        except urllib.error.URLError as e:
+            raise GaiaError(f"Cannot reach the collab server at {self.base} (COLLAB_URL): {e.reason}")
+        except (OSError, http.client.HTTPException) as e:
+            # a timeout or a dropped connection after the request went out: the write may have landed
+            raise UnconfirmedWrite(f"The collab server at {self.base} did not answer ({e or type(e).__name__}); the "
+                                   "write may have landed, so read the doc (gaia_get_doc) before sending it again.")
+        try:
+            payload = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            payload = {NOT_JSON: raw[:2000]}
+        return status, payload if isinstance(payload, dict) else {NOT_JSON: raw[:2000]}
+
+    def write(self, doc_id, markdown, mode):
+        """Write Markdown into the doc (replace or append); ```mermaid fences become diagram blocks. Returns
+        {saved, checkpointVersionId}. Any refusal left the doc as it was."""
+        if mode not in self.WRITE_MODES:
+            raise GaiaError(f"Mode must be one of {', '.join(self.WRITE_MODES)}, not '{mode}'.")
+        path = f"api/docs/{urllib.parse.quote(doc_ref(doc_id), safe='')}/content"
+        body = {"format": "markdown", "content": markdown, "mode": mode}
+        status, payload = self._http("PUT", path, body)
+        if status == 401:
+            # Our token expired or was revoked: sign in again once. A 401 leaves the doc as it was, so it is safe.
+            self.g.forget_token()
+            status, payload = self._http("PUT", path, body)
+        if status == 200 and payload.get("saved") is True:
+            return {"saved": True, "checkpointVersionId": payload.get("checkpointVersionId"), "mode": mode}
+        if status == 200 and not not_json(payload):
+            raise GaiaError(f"The collab server at {self.base} answered without saving the write "
+                            f"({page_text(json.dumps(payload))}); nothing was written.", status)
+        if not_json(payload) or (status >= 500 and not payload.get("error")):
+            # an unparseable answer (an older server, a proxy) or a server error: the write may or may not have landed
+            raise UnconfirmedWrite(f"The collab server at {self.base} did not confirm the write ({status}: "
+                                   f"{page_text(payload.get(NOT_JSON) or json.dumps(payload))}); is COLLAB_URL right "
+                                   "and the server new enough to take content writes?", status)
+        error = payload.get("error")
+        said = self.REFUSALS.get(error, "refused")
+        reason = f": {payload['reason']}" if payload.get("reason") else ""
+        raise GaiaError(f"Writing doc {doc_id} failed ({status} {error or ''}): {said}{reason}.", status)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -621,8 +774,9 @@ def format_minutes(total):
 
 
 class Tools:
-    def __init__(self, gaia):
+    def __init__(self, gaia, collab=None):
         self.g = gaia
+        self.collab = collab or Collab(gaia)
         self.ui = os.environ.get("GAIA_UI_URL", "https://app.local-projects4.me").rstrip("/") or None
 
     def whoami(self, args):
@@ -775,6 +929,77 @@ class Tools:
 
     def unlink_issues(self, args):
         self.g.unlink(args["link_id"])
+        return {"unlinked": args["link_id"]}
+
+    # -- Docs -------------------------------------------------------------------------------------
+
+    def summarize_doc(self, d):
+        code = self.g.project_code(d.get("projectId"))
+        out = {"id": d.get("id"), "title": d.get("title"), "project": code, "locked": d.get("locked"),
+               "owner": (d.get("owner") or {}).get("name"), "modified": d.get("dateModified")}
+        if self.ui:
+            out["url"] = f"{self.ui}/app/project/{code}/docs/{d.get('id')}"
+        return {k: v for k, v in out.items() if v is not None}
+
+    def list_docs(self, args):
+        p = self.g.project(args["project"])
+        clauses = [f"(Doc.projectId : {p['id']})"]
+        # Gaia's Clause parser pastes values into quoted PHQL, so only let plain text through (as list_issues).
+        term = re.sub(r"[^\w\s.,:#/-]", " ", str(args.get("title") or "")).strip()
+        if term:
+            clauses.append(f"(Doc.title CONTAINS {term})")
+        limit = max(1, min(int(args.get("limit") or 50), 100))
+        page = max(1, int(args.get("page") or 1))
+        rows = self.g.find("doc", "(" + " AND ".join(clauses) + ")", rels="owner", sort="Doc.title", order="ASC",
+                           limit=limit, page=page if page > 1 else None)
+        docs = [self.summarize_doc(d) for d in rows if not self.g.is_deleted(d)]
+        return {"project": p.get("name"), "page": page, "count": len(docs), "hasMore": len(rows) == limit,
+                "docs": docs}
+
+    def get_doc(self, args):
+        d = self.g.doc(args["doc"])
+        out = self.summarize_doc(d)
+        content = self.g.doc_content(d["id"]) or {}
+        if args.get("format") == "html":
+            out["html"] = content.get("html") or ""
+        else:
+            out["text"] = content.get("plainText") or ""
+        out.update(self.g.doc_links_of(d["id"]))
+        return out
+
+    def create_doc(self, args):
+        title = str(args.get("title") or "").strip()
+        if not title:
+            raise GaiaError("title is required.")
+        content = args.get("content")
+        if content is not None and (not isinstance(content, str) or not content.strip()):
+            raise GaiaError("content must be Markdown text when given.")
+        p = self.g.project(args["project"])
+        out = self.summarize_doc(dict(self.g.create_doc(p["id"], title), projectId=p["id"]))
+        if content is not None:
+            try:
+                # append: a new doc holds nothing yet, so a replace's checkpoint version would only save emptiness
+                self.collab.write(out["id"], content, "append")
+            except UnconfirmedWrite as e:
+                raise UnconfirmedWrite(f"Created doc {out['id']} ({title}), but its content may not have been "
+                                       f"written: {e} Check it with gaia_get_doc before gaia_update_doc_content.")
+            except GaiaError as e:
+                raise GaiaError(f"Created doc {out['id']} ({title}), but its content was not written: {e} "
+                                "Write it with gaia_update_doc_content.")
+            out["contentWritten"] = True
+        return out
+
+    def update_doc_content(self, args):
+        content = args.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise GaiaError("content is required (Markdown).")
+        return dict(self.collab.write(args["doc"], content, args.get("mode")), doc=args["doc"])
+
+    def link_docs(self, args):
+        return self.g.link_docs(args["source"], args["target"], args["type"])
+
+    def unlink_docs(self, args):
+        self.g.unlink_docs(args["link_id"])
         return {"unlinked": args["link_id"]}
 
     def _files(self, issue_id):
@@ -1139,6 +1364,10 @@ class Tools:
 
 
 IDEA_ARG = {"type": "string", "description": "The idea's id."}
+DOC_ARG = {"type": "string", "description": "The doc's id (gaia_list_docs lists them)."}
+MARKDOWN_ARG = {"type": "string",
+                "description": "Markdown (CommonMark with tables and strikethrough; raw HTML is escaped). A ```mermaid "
+                               "fence becomes a diagram block, any other fence a code block."}
 PROJECT_ARG = {"type": "string",
                "description": "Project name or short code. Gaia work goes in 'A Gaia', Prometheus work in 'A Prometheus'."}
 DESCRIPTION_ARG = {"type": "string",
@@ -1274,6 +1503,48 @@ TOOLS = [
                                             "description": DESCRIPTION_ARG, "complexity": COMPLEXITY_ARG},
                                            **FIELD_ARGS),
       "required": ["issue_number"]}),
+    ("gaia_list_docs", "list_docs",
+     "List a project's docs (Gaia Docs) by title: id, title, owner, locked, last change and link. "
+     "Optionally only titles containing some text.",
+     {"type": "object", "properties": {
+         "project": PROJECT_ARG,
+         "title": {"type": "string", "description": "Text the title contains."},
+         "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+         "page": {"type": "integer", "minimum": 1,
+                  "description": "Page of `limit` docs (default 1); keep going while hasMore is true."}},
+      "required": ["project"]}),
+    ("gaia_get_doc", "get_doc",
+     "Get one doc by id: title, project, owner, locked, its saved content as plain text (or HTML), its links "
+     "(the docs it references / relates to) and backlinks (the docs linking to it), each with the link's linkId.",
+     {"type": "object", "properties": {
+         "doc": DOC_ARG,
+         "format": {"type": "string", "enum": ["text", "html"], "description": "Content as plain text (default) or HTML."}},
+      "required": ["doc"]}),
+    ("gaia_create_doc", "create_doc",
+     "Create a doc in a project, owned by me, optionally with Markdown content (written through the collab server "
+     "like gaia_update_doc_content). Returns its id.",
+     {"type": "object", "properties": {"project": PROJECT_ARG, "title": {"type": "string"}, "content": MARKDOWN_ARG},
+      "required": ["project", "title"]}),
+    ("gaia_update_doc_content", "update_doc_content",
+     "Write Markdown into a doc through the collab server, as my own edit (open editors see it at once): replace "
+     "its content (a checkpoint version is taken first) or append to it. Refused when the doc is locked or I may not "
+     "edit it; any refusal leaves the doc as it was. Don't resend an append that may have landed.",
+     {"type": "object", "properties": {
+         "doc": DOC_ARG, "content": MARKDOWN_ARG,
+         "mode": {"type": "string", "enum": ["replace", "append"]}},
+      "required": ["doc", "content", "mode"]}),
+    ("gaia_link_docs", "link_docs",
+     "Link two docs, possibly in different projects: `source` references `target` (type references) or relates to "
+     "it (relates). Gaia refuses a self link, a duplicate or a missing doc; the message says why. Read a doc's links "
+     "with gaia_get_doc.",
+     {"type": "object", "properties": {
+         "source": {"type": "string", "description": "Id of the doc that links."},
+         "target": {"type": "string", "description": "Id of the doc linked to."},
+         "type": {"type": "string", "enum": ["references", "relates"]}},
+      "required": ["source", "target", "type"]}),
+    ("gaia_unlink_docs", "unlink_docs",
+     "Remove a doc link by its id (gaia_get_doc lists each link's linkId under links and backlinks).",
+     {"type": "object", "properties": {"link_id": {"type": "string"}}, "required": ["link_id"]}),
     ("gaia_get_idea", "get_idea",
      "Get an idea with its messages, plans and plan issues, and the project's short code.",
      {"type": "object", "properties": {"idea": IDEA_ARG}, "required": ["idea"]}),
@@ -1332,7 +1603,8 @@ class Server:
                                      "Gaia work goes in project 'A Gaia', Prometheus work in 'A Prometheus'. "
                                      "Search with gaia_list_issues before creating to avoid duplicates. "
                                      "Issues go in the Claude-v1 milestone. While working, log time with "
-                                     "gaia_log_time and record details with gaia_add_comment.")}
+                                     "gaia_log_time and record details with gaia_add_comment. Project docs "
+                                     "(gaia_*_doc*) take Markdown; a ```mermaid fence is a diagram.")}
         if method == "ping":
             return {}
         if method == "tools/list":
