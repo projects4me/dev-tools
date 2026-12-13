@@ -70,12 +70,12 @@ Shipping re-reads the whole conversation on every call, so it runs in a new, sma
   Log your time, commit nothing, and finish with outcome `ready_to_ship` and a plain-text `handoff` note: the
   branch, the files changed and why, the decisions you made (and the options you turned down), known test
   failures, follow-ups for the PR description. The ship session sees only this note and the branch.
-- Talos then starts that session with your note; it runs the full suite, `ai design-review <repo>` on the final
-  tree and `/ship-issue` with `ai ship --defer-handoff`, and ends with `pr_opened` and the PR number in `pr` (or
+- Talos then starts that session with your note; it runs `ai test <repo> --changed`, the design and correctness reviews on the
+  diff (fixing findings), then the one full suite, `ai design-review <repo>` on the final tree and `/ship-issue` with `ai ship --defer-handoff`, and ends with `pr_opened` and the PR number in `pr` (or
   `needs_input`, `blocked`, `escalate` as usual). A session started with "Ship Projects4Me issue" is that ship
   session: ship, never answer `ready_to_ship`.
-- The design review in the ship session is one advisory round: fix the clear findings, list the rest in the PR
-  description, and don't re-run it to get it clean.
+- The reviews run before the full suite, so fixing findings doesn't cost a second full run. The recorded `ai design-review`
+  is one advisory round: list findings you leave in the PR description, and don't re-run it to get it clean.
 - Talos then hands the issue on by its milestone: in an auto-merge milestone Agent Agamemnon gets it and merges it
   when its merge gate passes (CI, the recorded test run, nothing open from people); otherwise your reviewer does.
 - Address-review runs your reviewer started (`/address-review`) push their own follow-up and end with `done`. Feedback there is open GitHub threads, your reviewer's Gaia comments and a failing CI (`ai review --open --issue N` shows all three); don't set the status or assignee, Talos hands the issue back.
