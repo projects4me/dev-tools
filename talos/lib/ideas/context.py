@@ -1,6 +1,8 @@
 """What a fresh Nestor session is told about an idea: the plans created from it and the conversation since the
 latest of them, instead of the whole thread (the rest stays readable through gaia_get_idea)."""
 
+from .plan import DECISION_CHARS, MAX_DECISIONS
+
 HISTORY = 20                 # most earlier messages a fresh session is given (since the latest created plan)
 MESSAGE_CHARS = 1500         # each of those messages is cut to this
 SUMMARY_CHARS = 300          # a created plan's summary, in its line
@@ -53,4 +55,7 @@ def plan_line(plan):
         return f"{i.get('project_code') or '?'}-{i.get('number')} {subject}"
     made = "; ".join(issue(i) for i in plan.get("issues") or [])
     summary = body.get("summary") if isinstance(body.get("summary"), str) else ""
-    return f"- Plan v{plan.get('version')}: {summary.strip()[:SUMMARY_CHARS]} Issues: {made}"
+    decisions = body.get("decisions") if isinstance(body.get("decisions"), list) else []
+    decided = "; ".join(d.strip()[:DECISION_CHARS] for d in decisions[:MAX_DECISIONS] if isinstance(d, str) and d.strip())
+    decided = f" Decisions: {decided}" if decided else ""
+    return f"- Plan v{plan.get('version')}: {summary.strip()[:SUMMARY_CHARS]}{decided} Issues: {made}"

@@ -131,6 +131,17 @@ class PlanTest(unittest.TestCase):
         for part in ("summary", "key", "project", "complexity", "missing", "used twice"):
             self.assertIn(part, str(e.exception))
 
+    def test_decisions_are_optional_and_limited(self):
+        def parse(**extra):
+            return plan.parse(json.dumps({"summary": "s", "issues": [issue("a")], **extra}), PROJECTS)
+        self.assertEqual(parse()["decisions"], [])                               # an old plan still loads
+        self.assertEqual(parse(decisions=["  Tablets  keep desktop "])["decisions"], ["Tablets keep desktop"])
+        self.assertEqual(len(parse(decisions=["d"] * 8)["decisions"]), 8)
+        for bad in (["d"] * 9, ["x" * 301], "text", [5], [" "]):
+            with self.assertRaises(ValueError) as e:
+                parse(decisions=bad)
+            self.assertIn("decisions", str(e.exception))
+
     def test_estimated_files(self):
         def parse(**kw):
             return plan.parse(json.dumps({"summary": "s", "issues": [issue("a", **kw)]}), PROJECTS)["issues"][0]
@@ -982,6 +993,17 @@ class IdeasFlowTest(TempDb):
         kept, anchored, cut = history_since(before, [{"id": 999, "version": 1}])
         self.assertEqual((len(kept), anchored, cut), (HISTORY, False, True))
         self.assertEqual(kept[-1]["body"], "30")
+
+    def test_a_plan_line_shows_the_decisions(self):
+        made = [{"key": "k", "number": 1, "project_code": "adt"}]
+        body = {"summary": "S", "decisions": ["Use A.", "Not B: slower."], "issues": [{"key": "k", "subject": "Do k"}]}
+        self.assertEqual(plan_line({"version": 2, "body": body, "issues": made}),
+                         "- Plan v2: S Decisions: Use A.; Not B: slower. Issues: adt-1 Do k")
+        body["decisions"] = "bad"
+        self.assertNotIn("Decisions", plan_line({"version": 2, "body": body, "issues": made}))
+        body["decisions"] = ["x" * 400, 5, " ", "ok"] + ["d"] * 9
+        line = plan_line({"version": 2, "body": body, "issues": made})
+        self.assertIn("Decisions: " + "x" * 300 + "; ok; d; d; d; d Issues:", line)
 
     def test_a_plan_line_survives_odd_shapes(self):
         self.assertEqual(plan_line({"version": 3, "body": None, "issues": [{"key": "x", "number": 9}]}),
