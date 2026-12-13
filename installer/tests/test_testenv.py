@@ -814,6 +814,27 @@ class GaiaSlotContainerTest(unittest.TestCase):
         self.assertNotIn(("rm", "-f", b.name), [c[0] for c in docker.calls])   # the container is kept
         self.assertFalse(b.manifest_file.exists())
 
+    def test_slot_with_a_deleted_bind_source_is_recreated(self):
+        gone = Path(self.tmp.name) / "issue-1" / "gaia" / "custom.ini"
+        kept = Path(self.tmp.name) / "kept.ini"
+        kept.write_text("x", encoding="utf-8")
+        own = {"Image": "sha256:abc", "State": {"Running": True}, "Mounts": [
+            {"Type": "bind", "Source": str(kept), "Destination": "/a.ini"},
+            {"Type": "bind", "Source": str(gone), "Destination": "/b.ini"}]}
+        testenv.inspect = lambda name: GaiaContainerTest.SHARED if name == "gaia-test" else own
+        box = self._box("a")
+        box._create = lambda shared: None
+        self.assertEqual(testenv.missing_binds(own), [str(gone)])
+        with FakeDocker() as docker:
+            self.assertTrue(box.ensure())
+        self.assertEqual(docker.calls[0][0], ("rm", "-f", box.name))
+        gone.parent.mkdir(parents=True)
+        gone.write_text("x", encoding="utf-8")
+        box.checkout_file.write_text(testenv.norm(box.checkout), encoding="utf-8")
+        with FakeDocker() as docker:
+            self.assertFalse(box.ensure())             # every source present: reused
+        self.assertEqual(docker.calls, [])
+
     def test_clean_without_src_removes_slot_containers(self):
         with FakeDocker(lambda a: "p4m-test-gaia-slot1\n" if f"label={testenv.LABEL}" in a else "") as docker:
             self.assertEqual(testenv.clean(), ["p4m-test-gaia-slot1"])

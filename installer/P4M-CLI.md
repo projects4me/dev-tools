@@ -208,7 +208,9 @@ The key tracks only metadata and seeds: after a change to the migration code its
 Each key has its own template, `pr4m_test_tpl_<key>`, so a branch and its baseline
 with different seeds each reuse theirs; at most `TEST_TEMPLATES` are kept and building one more drops the least
 recently used. A slot takes its lock, then the templates' lock. A slot serves any checkout: one synced into a slot
-that last held another is copied in from scratch. `ai test gaia --slot K` runs the gaia suites in slot K.
+that last held another is copied in from scratch. A slot's bind mounts (the PHP settings files) come from the
+checkout that created it; `ensure` recreates the container when any bind source no longer exists (e.g. a deleted run
+folder). Prometheus test containers have no bind mounts. `ai test gaia --slot K` runs the gaia suites in slot K.
 `phpunit --slot K` needs the slot's database (`p4m test slots setup K`). `p4m test slots status` lists the
 templates with their keys.
 | `p4m clio setup [--project CODE] [--email E]` | Local Clio through Gaia's API as the admin: Ares' client, the Clio agent, its membership and AI on for the project (see Docs collab and Clio) |

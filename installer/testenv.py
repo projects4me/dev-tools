@@ -177,6 +177,12 @@ def mount_source(info, destination):
     return None
 
 
+def missing_binds(info):
+    """Bind-mount sources of a container that no longer exist on the host (a run folder that was cleaned up)."""
+    return [m["Source"] for m in (info or {}).get("Mounts", [])
+            if m.get("Type") == "bind" and not Path(host_path(m["Source"])).exists()]
+
+
 def _key(path):
     return hashlib.sha1(norm(path).encode("utf-8")).hexdigest()[:8]
 
@@ -617,13 +623,14 @@ class GaiaTestContainer(CopiedSourceContainer):
         return f"slot{self.slot}" if self.slot else norm(self.checkout)
 
     def ensure(self, fresh=False):
-        """Create the container unless one is running from gaia-test's current image. Returns True if it
-        was (re)created (the next sync copies everything)."""
+        """Create the container unless one is running from gaia-test's current image with every bind source
+        still present. Returns True if it was (re)created (the next sync copies everything)."""
         shared = inspect(self.base)
         if not shared:
             raise TestEnvError(f"{self.base} does not exist - `p4m up` first (its image and settings are reused)")
         own = inspect(self.name)
-        if own and not fresh and _running(own) and own.get("Image") == shared.get("Image"):
+        if own and not fresh and _running(own) and own.get("Image") == shared.get("Image") \
+                and not missing_binds(own):         # a slot outlives the run folder its settings were mounted from
             if self._holds_checkout():
                 return False
             self._empty()           # a slot that last ran another checkout: copy this one in from scratch
