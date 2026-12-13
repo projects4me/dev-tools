@@ -31,6 +31,7 @@
     "tests/.phpunit.result.cache"
   ],
   "flakyReruns": 2,
+  "flakyReportAfter": 3,
   "knownFailures": {
     "gaia": {
       "api": [

@@ -23,9 +23,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import baseline, branchflaky, flaky, results, testmap
-from .common import (STATE_DIR, WORKSPACE, announce_checkout, base_branch, checkout_state_file, config, git,
-                     kill_tree, p4m, repo_dir, require_matching_workspace, say)
+from . import basebugs, baseline, branchflaky, flaky, results, testmap
+from .common import (STATE_DIR, WORKSPACE, AiError, announce_checkout, base_branch, checkout_state_file, config,
+                     git, kill_tree, p4m, repo_dir, require_matching_workspace, say)
 
 PHPUNIT_EXCLUDED_GROUPS = ("quarantine",)       # as Gaia CI: tests that have their own bug issue
 
@@ -604,17 +604,74 @@ def branch_flaky_failures(repo, sha, src, runs, base, slot=None):
                                 lambda name: not branchflaky.in_diff(name, added, changed), rerun,
                                 branchflaky.reruns())
     if found:
-        branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False) or ""
+        branch = current_branch(repo)
         try:
             branchflaky.record(repo, found, branch, sha)
         except Exception as e:                   # bookkeeping only: the re-runs' verdict stands
             say(f"couldn't record the flaky tests in state/flaky-{repo}.json ({e})")
+        report_repeat_flakes(repo, sha, runs, found, branch)
     return found
 
 
-def failure_label(name, known, flaky_names, sha, branch_flaky=frozenset()):
+def current_branch(repo):
+    return git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False) or ""
+
+
+def log_excerpt(log, name):
+    """The lines of run log `log` from the first one naming the test (basebugs.excerpt); empty when unreadable."""
+    try:
+        return basebugs.excerpt(Path(log).read_text(encoding="utf-8", errors="replace"), name)
+    except (OSError, TypeError):
+        return ""
+
+
+def is_ancestor(repo, older, newer):
+    try:
+        git(repo, "merge-base", "--is-ancestor", older, newer)
+        return True
+    except AiError:
+        return False
+
+
+def report_base_failures(repo, sha, runs, base, excused):
+    """Report (basebugs) each failure of this run that fails on base commit `sha` and passed on the newest earlier
+    recorded ancestor; `excused` ({suite: names}) are not new: config.json's and those flaky on the base."""
+    branch, left = None, basebugs.MAX_PER_RUN
+    for r in runs:
+        on_base = set(base.get(r.suite) or []) - excused.get(r.suite, set())
+        if r.suite == "lint" or not set(r.failures) & on_base:
+            continue
+        previous, passed = baseline.previous(repo, sha, r.suite, lambda a, b: is_ancestor(repo, a, b))
+        names = basebugs.new_on_base(r.failures, on_base, passed, ())
+        if len(names) > left:
+            say(f"{r.suite}: {len(names)} tests new on {sha[:8]}; reporting {left} per run ({', '.join(names[left:])} "
+                f"not reported)")
+        for name in names[:left]:
+            branch = branch if branch is not None else current_branch(repo)
+            basebugs.report_base_failure(repo, r.suite, name, base_branch(repo), previous, sha, branch,
+                                         log_excerpt(r.log, name))
+        left -= min(left, len(names))
+
+
+def report_repeat_flakes(repo, sha, runs, found, branch):
+    """Report (basebugs) each test in `found` ({suite: names}, just recorded flaky) that is flaky on
+    `flakyReportAfter` branches."""
+    logs = {r.suite: r.log for r in runs}
+    offenders = basebugs.repeat_offenders(branchflaky.load(repo), found, basebugs.flaky_after())
+    for (suite, name), branches in sorted(offenders.items()):
+        basebugs.report_flaky(repo, suite, name, branches, branch, sha, log_excerpt(logs.get(suite), name))
+
+
+def failure_label(name, known, flaky_names, sha, branch_flaky=frozenset(), bug=None):
     """What a FAIL line says after the name: known, flaky on the base (re-run there), flaky on the branch (passed a
-    re-run here), or unexpected."""
+    re-run here), or unexpected; then the bug reported for the test (a basebugs record), if any."""
+    label = _failure_kind(name, known, flaky_names, sha, branch_flaky)
+    if bug and bug.get("ref"):
+        label += f"  [bug {bug['ref']}" + (f" {bug['url']}" if bug.get("url") else "") + "]"
+    return label
+
+
+def _failure_kind(name, known, flaky_names, sha, branch_flaky):
     if name in flaky_names:
         return f"(known: flaky on base, failed again on a re-run of {sha[:8]})"
     if name in branch_flaky:
@@ -820,12 +877,15 @@ def _run_and_record(args, repo, src, targets, full, suites):
     if sha and not on_base and not args.no_baseline and repo != "dev-tools":
         flaky_names = flaky_failures(repo, sha, runs, base, slot)
         base = baseline.load(repo, sha) if flaky_names else base      # recorded in sha's baseline
+        report_base_failures(repo, sha, runs, base,
+                             {r.suite: known_failures(repo, r.suite) | flaky_names for r in runs})
 
     branch_flaky = {}
     if full and sha and not on_base and not baseline.is_clean_base(repo, sha):     # the base's failures are its own
         branch_flaky = branch_flaky_failures(repo, sha, src, runs, base, slot)
         restore_fixture(fixture, committed)      # the re-runs' harness rewrites it too: already reported above
 
+    bugs = basebugs.load(repo)
     ok, lines = True, []
     for r in runs:
         flaky_here = branch_flaky.get(r.suite, set())
@@ -834,7 +894,8 @@ def _run_and_record(args, repo, src, targets, full, suites):
         lines.append(r.summary + ("" if suite_ok or r.summary.startswith("no summary") else
                                   f"  (exit {r.rc}; see {r.log})"))
         for f in r.failures:
-            lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha, flaky_here))
+            lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha, flaky_here,
+                                                         bugs.get(basebugs.key_of(r.suite, f))))
         ok &= suite_ok
     if drifted:
         lines.append(f"FAIL {FIXTURE_DRIFT}")
