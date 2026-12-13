@@ -137,7 +137,7 @@ class IdeaWorker:
             self._set_state(idea_id, "idle")
             return
         if kind == "approve":
-            self.approval.run(idea_id, job[2])
+            self.approval.run(idea_id, job[2], on_created=lambda: self.conversation.close_session(idea_id))
             return
         if not policy.unanswered(data["messages"], state.get(self.agent.name, idea_id).get("answered_upto")):
             log(f"idea #{idea_id}: nothing new to answer", self.agent.name)   # before "working": no notice left behind

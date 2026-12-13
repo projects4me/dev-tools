@@ -37,3 +37,8 @@ def update(agent, idea, **fields):
                              (*fields.values(), agent, _key(idea)))
     finally:
         conn.close()
+
+
+def close_session(agent, idea):
+    """End the agent's Claude session on the idea: its next turn starts a fresh one (conversation.py)."""
+    update(agent, idea, session_id="", session_cost_usd=0)

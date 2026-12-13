@@ -504,13 +504,16 @@ Prometheus ─▶ Gaia ─publish─▶ Hermes ─idea.message.created───�
   it. Idea ids are GUIDs. Gaia ideas have no agent state: a turn starts with a `kind: working` notice ("Agent
   Nestor is working on it"; Prometheus is to show it as an indicator, and Talos never removes it), and there is
   no live progress (Hermes has no agent publish path).
-- **A turn** (lib/ideas/conversation.py): takes in every engineer message since the last turn (also ones sent
-  while the agent was answering), resumes the idea's Claude session (or replays the conversation when there is
-  none), syncs the `ai kb` issue index (at most every `kbMaxAgeMinutes`), runs `claude -p --output-format
-  stream-json` (on the sim, publishing `idea.agent.progress`: text in small batches, steps, turns), then posts
-  the reply with its steps, cost and screens. A
-  fenced `nestor-plan` JSON block in it is validated (lib/ideas/plan.py; descriptions reduced to plain HTML by
-  sanitize.py) and posted as a new plan version; an invalid block gets one correction round.
+- **A turn** (lib/ideas/conversation.py): takes in every engineer message since the last turn (also ones sent while
+  the agent was answering), resumes the idea's Claude session, or starts a fresh one when there is none: its prompt
+  lists the plans created so far (version, summary, issues) and the conversation from the request that led to the
+  latest of them (at most 20 messages; plans count once all their issues are created), and points to `gaia_get_idea`
+  for anything older. Creating an approved plan's issues closes the session, so every approval starts the next turn
+  fresh instead of replaying an ever-growing session (a failed or partial approval keeps it). Then it syncs the `ai
+  kb` issue index (at most every `kbMaxAgeMinutes`), runs `claude -p --output-format stream-json` (on the sim,
+  publishing `idea.agent.progress`: text in small batches, steps, turns), then posts the reply with its steps, cost
+  and screens. A fenced `nestor-plan` JSON block in it is validated (lib/ideas/plan.py; descriptions reduced to plain
+  HTML by sanitize.py) and posted as a new plan version; an invalid block gets one correction round.
 - **Milestone**: every plan issue goes in **Claude-v1** unless the engineer asked for another; Nestor then names
   it (`milestone` in the plan block). Talos uses the project's exact spelling, marks a milestone the project
   doesn't have as new (the plan card shows it), and the gaia MCP client creates it when the issue is created.

@@ -17,6 +17,7 @@ from lib.ideas import browser, page, plan, policy, screens, state, stream, style
 from lib.tracker import LinkRefused  # noqa: E402
 from lib.ideas.approval import Approval  # noqa: E402
 from lib.ideas.images import Images  # noqa: E402
+from lib.ideas.context import HISTORY, history_since, plan_line  # noqa: E402
 from lib.ideas.conversation import Conversation  # noqa: E402
 from lib.ideas.css import MAX_CSS, clean_css  # noqa: E402
 from lib.ideas.sanitize import SCREEN, clean_html, clean_screen  # noqa: E402
@@ -637,6 +638,7 @@ class IdeasFlowTest(TempDb):
         self.turn("Weekly only", "Plan:\n" + block(issue("api"), issue("ui", "A Prometheus", ["api"])))
         (first, s1), (second, s2) = self.launcher.calls
         self.assertTrue(first.startswith("Idea #7: Recurring issues"))
+        self.assertNotIn("fresh session", first)                                  # nothing came before it
         self.assertEqual((s1, second, s2), (None, "Weekly only", "sess-1"))
         self.assertEqual([(m["role"], m["body"], m["cost_usd"]) for m in self.replies()],
                          [("agent", "Questions first.", 0.25), ("agent", "Plan:", 0.25)])   # per run, not cumulative
@@ -928,6 +930,73 @@ class IdeasFlowTest(TempDb):
         self.assertIn("You: one", prompt)
         self.assertTrue(prompt.rstrip().endswith("second"))
 
+    def test_a_created_plan_closes_the_session_and_the_next_turn_starts_from_the_plans(self):
+        self.turn("long talk", "an old answer")
+        self.approve(issue("api"), issue("ui", "A Prometheus", ["api"]))
+        self.assertEqual(state.get("nestor", 7)["session_id"], "")
+        self.turn("now the reports", "ok")
+        prompt, session = self.launcher.calls[-1]
+        self.assertFalse(session)                                                 # a new session, not a resume
+        self.assertIn("This is a fresh session on this idea", prompt)
+        self.assertIn("- Plan v1: Build it Issues: agaia-5001 Do api; aprom-5002 Do ui", prompt)
+        self.assertIn("from the request that led to plan v1", prompt)
+        self.assertIn("Engineer: go", prompt)                                     # the exchange that made the plan
+        self.assertNotIn("long talk", prompt)                                     # older talk stays in Gaia
+        self.assertIn("gaia_get_idea", prompt)
+        self.assertIn("agaia-5001 (api), aprom-5002 (ui)", prompt)                # the approval note still comes
+        self.assertTrue(prompt.rstrip().endswith("now the reports"))
+        self.turn("and more", "fine")
+        self.assertEqual(self.launcher.calls[-1], ("and more", "sess-1"))         # then it resumes as usual
+
+    def test_a_partly_created_plan_is_not_listed_as_created(self):
+        self.tracker.fail_on = "ui"
+        self.approve(issue("api"), issue("ui", depends=["api"]))                 # agaia-5001 made, then it stops
+        state.update("nestor", 7, session_id="")                                  # session lost anyway
+        self.turn("what now", "ok")
+        prompt = self.launcher.calls[-1][0]
+        self.assertNotIn("Plans created from this idea", prompt)
+        self.assertNotIn("led to plan", prompt)
+        self.assertIn("Engineer: go", prompt)
+
+    def test_the_latest_of_several_created_plans_anchors_the_history(self):
+        self.approve(issue("api"))
+        self.turn("more", "chat")
+        for n in range(HISTORY + 3):
+            self.turn(f"talk {n}", "sure")
+        self.turn("next plan", block(issue("ui", "A Prometheus"), summary="Then the UI"))
+        second = self.client.plans[-1]["id"]
+        self.client.set_plan_status(second, "approved")
+        self.worker.handle(("approve", 7, second))
+        self.turn("after", "ok")
+        prompt = self.launcher.calls[-1][0]
+        self.assertLess(prompt.index("- Plan v1: Build it Issues: agaia-5001 Do api"),
+                        prompt.index("- Plan v2: Then the UI Issues: aprom-5002 Do ui"))
+        self.assertIn("from the request that led to plan v2", prompt)
+        self.assertIn("Engineer: next plan", prompt)
+        self.assertNotIn("talk 0", prompt)
+        self.assertIn("gaia_get_idea", prompt)
+
+    def test_history_without_the_proposal_is_not_labelled_as_since_a_plan(self):
+        before = [{"id": n, "role": "user" if n % 2 else "agent", "body": str(n)} for n in range(1, 31)]
+        kept, anchored, cut = history_since(before, [{"id": 999, "version": 1}])
+        self.assertEqual((len(kept), anchored, cut), (HISTORY, False, True))
+        self.assertEqual(kept[-1]["body"], "30")
+
+    def test_a_plan_line_survives_odd_shapes(self):
+        self.assertEqual(plan_line({"version": 3, "body": None, "issues": [{"key": "x", "number": 9}]}),
+                         "- Plan v3:  Issues: ?-9 x")
+        self.assertEqual(plan_line({"version": 1, "body": {"summary": 5, "issues": "bad"},
+                                    "issues": [{"key": "k", "number": 1, "project_code": "adt"}]}),
+                         "- Plan v1:  Issues: adt-1 k")
+        long = plan_line({"version": 1, "body": {"summary": "s", "issues": [{"key": "k", "subject": "y" * 500}]},
+                          "issues": [{"key": "k", "number": 1, "project_code": "adt"}]})
+        self.assertEqual(long, "- Plan v1: s Issues: adt-1 " + "y" * 120)
+
+    def test_a_failed_approval_keeps_the_session(self):
+        self.tracker.fail_on = "ui"
+        self.approve(issue("api"), issue("ui", depends=["api"]))
+        self.assertEqual(state.get("nestor", 7)["session_id"], "sess-1")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -976,6 +1045,6 @@ class ImagesTest(unittest.TestCase):
         conv = Conversation(make_agent(), client, None, None, None, lambda: PROJECTS, Path("map.md"),
                             images=self.images)
         data = client.idea(7)
-        prompt = conv._prompt(data["idea"], data["messages"], data["messages"][2:], {})
+        prompt = conv._prompt(data["idea"], data["messages"], data["messages"][2:], {}, [])
         self.assertNotIn("upload:", prompt)
         self.assertEqual(prompt.count("[image "), 2)

@@ -26,7 +26,9 @@ class Approval:
     def __init__(self, agent, client, tracker):
         self.agent, self.client, self.tracker = agent, client, tracker
 
-    def run(self, idea_id, plan_id):
+    def run(self, idea_id, plan_id, on_created=None):
+        """Create the plan's issues. `on_created()` runs last, only once every issue exists and is linked: not when
+        creating or linking stops (the plan is failed and approving again carries on)."""
         data = self.client.idea(idea_id)
         idea = data["idea"]
         plan = next((p for p in data["plans"] if p["id"] == plan_id), None)
@@ -81,6 +83,8 @@ class Approval:
         self._tell(idea, plan, refs, linked=linked, refused=refused)
         self._tell_misses(idea_id, "screens could not be attached (attach them by hand)", unattached)
         self._tell_misses(idea_id, "estimates could not be logged (enter them by hand)", unestimated)
+        if on_created:
+            on_created()
         return refs
 
     def _link(self, issues, refs):
