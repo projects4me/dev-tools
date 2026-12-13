@@ -26,6 +26,7 @@ STATE_CHARS = 8000          # also gaia-mcp's STATE_MAX (keep in step)
 MAX_LESSONS = 3
 LESSON_KINDS = ("preference", "practice", "mistake")
 SUBJECT = "idea"
+LESSONS_CHARS = 12000       # the active lessons a fresh session is given, highest weight first
 
 
 def extract(reply):
@@ -117,6 +118,34 @@ class MemoryStore:
 
     def _subject(self, idea_id):
         return {"agent": self.agent_id, "subject_type": SUBJECT, "subject_id": str(idea_id)}
+
+    def state(self, idea_id):
+        """The idea's stored working state (a dict), or None when there is none or Gaia can't be asked."""
+        try:
+            current = self.tool("get_agent_state", self._subject(idea_id))
+        except Exception as e:
+            log(f"idea #{idea_id}: agent state not read: {e}", self.name)
+            return None
+        return current.get("state") if current.get("exists") and isinstance(current.get("state"), dict) else None
+
+    def lessons(self):
+        """The agent's active lessons as one instruction per line, highest weight first, at most LESSONS_CHARS
+        characters (the rest are left out). "" when there are none or Gaia can't be asked."""
+        try:
+            rows = self.tool("list_agent_lessons", {"agent": self.agent_id, "status": "active"})["lessons"]
+        except Exception as e:
+            log(f"lessons not read: {e}", self.name)
+            return ""
+        lines, used = [], 0
+        for row in rows:
+            text = " ".join(str(row.get("text") or "").split())
+            if not text:
+                continue
+            if used + len(text) + 3 > LESSONS_CHARS:
+                continue   # too long for what is left; a shorter, lower-weight lesson may still fit
+            lines.append(f"- {text}")
+            used += len(text) + 3
+        return "\n".join(lines)
 
     def write(self, idea_id, block, session_id=None):
         """Store the block. Never raises: a failed write is logged and the reply goes out regardless. Returns

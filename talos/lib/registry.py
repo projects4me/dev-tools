@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
+from . import agent_spec
 from .pool import Limits
 from .config import AGENTS_DIR, DEV_TOOLS, LOCAL_DIR, TalosError, log
 
@@ -124,6 +125,7 @@ class Agent:
     orchestration: Orchestration = None     # kind orchestrator only
     gaia_agent_id: str = ""             # a Gaia-declared agent (gaia_agents.py): its agents row; "" = from agent.json
     gaia_user_id: str = ""              # and the user it acts as, on a delegated token
+    session: dict = field(default_factory=lambda: dict(agent_spec.SESSION_DEFAULTS))   # idea session triggers (modelConfig.session)
     docker_memory_high_percent: float = 85   # Docker memory used/total (%) at or above which Docker is pressured
     docker_memory_ok_percent: float = 60     # once pressured, Docker is ok again only below this (%)
     docker_max_test_containers: int = 0      # 0 = no cap; else dispatch is held while this many test containers run
