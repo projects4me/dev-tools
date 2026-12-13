@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import db  # noqa: E402
+from lib.ideas import memory as agent_memory  # noqa: E402
 from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
 from lib.config import TalosError  # noqa: E402
 from lib.tracker import LinkRefused  # noqa: E402
@@ -624,7 +625,7 @@ class FakeRenderer:
 MILESTONES = {"A Gaia": ["Claude-v1", "Agents"], "A Prometheus": ["Claude-v1", "v0.6.2"]}
 
 
-class IdeasFlowTest(TempDb):
+class FlowFixture(TempDb):
     def setUp(self):
         super().setUp()
         self.agent = make_agent()
@@ -645,6 +646,8 @@ class IdeasFlowTest(TempDb):
     def replies(self):
         return [m for m in self.client.messages if m["role"] != "user"]
 
+
+class IdeasFlowTest(FlowFixture):
     def test_a_conversation_resumes_and_posts_plans(self):
         self.turn("Issues that repeat weekly", "Questions first.")
         self.turn("Weekly only", "Plan:\n" + block(issue("api"), issue("ui", "A Prometheus", ["api"])))
@@ -1153,6 +1156,94 @@ class ImagesTest(unittest.TestCase):
         prompt = conv._prompt(data["idea"], data["messages"], data["messages"][2:], {}, [])
         self.assertNotIn("upload:", prompt)
         self.assertEqual(prompt.count("[image "), 2)
+
+
+STATE = {"status": "Plan agreed.", "decisions": ["Weekly only."], "rejected": [{"option": "Cron", "why": "no cron"}],
+         "open": ["Which day?"]}
+
+
+def memory_block(state=None, lessons=()):
+    return "```agent-memory\n" + json.dumps({"state": STATE if state is None else state, "lessons": list(lessons)}) + "\n```"
+
+
+class FakeMemoryTool:
+    def __init__(self, version=None, conflicts=0):
+        self.calls, self.version, self.conflicts = [], version, conflicts
+
+    def __call__(self, name, args):
+        self.calls.append((name, args))
+        if name == "get_agent_state":
+            return {"exists": self.version is not None, "version": self.version}
+        if name == "put_agent_state" and self.conflicts:
+            self.conflicts -= 1
+            self.version += 1
+            raise RuntimeError("Version conflict: the working state changed")
+        return {}
+
+
+class MemoryBlockTest(FlowFixture):
+    def setUp(self):
+        super().setUp()
+        self.tool = FakeMemoryTool(version=3)
+        self.conv.memory = agent_memory.MemoryStore(self.tool, "u-1", "nestor")
+
+    def written(self, name):
+        return [a for n, a in self.tool.calls if n == name]
+
+    def test_the_block_is_stripped_and_stored_with_lessons_as_candidates(self):
+        lesson = {"kind": "preference", "text": "One issue per problem."}
+        self.turn("go", "Answer\n" + memory_block(lessons=[lesson]))
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        (put,) = self.written("put_agent_state")
+        self.assertEqual((put["version"], put["subject_type"], put["subject_id"], put["session_id"]),
+                         (3, "idea", "7", "sess-1"))
+        self.assertEqual(json.loads(put["state"]), STATE)
+        (added,) = self.written("add_agent_lesson")
+        self.assertEqual((added["kind"], added["text"], added["subject_id"]), ("preference", lesson["text"], "7"))
+
+    def test_a_new_state_is_written_without_a_version_and_a_conflict_is_reread_once(self):
+        self.tool.version = None
+        self.turn("go", memory_block())
+        self.assertNotIn("version", self.written("put_agent_state")[0])
+        self.tool.calls.clear()
+        self.tool.version, self.tool.conflicts = 1, 1
+        self.turn("again", memory_block())
+        self.assertEqual([a.get("version") for a in self.written("put_agent_state")], [1, 2])
+
+    def test_an_invalid_block_gets_one_correction_round(self):
+        self.turn("go", "Answer\n" + memory_block(state={"status": ""}), memory_block())
+        self.assertIn("agent-memory block", self.launcher.calls[1][0])
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        self.assertEqual(len(self.written("put_agent_state")), 1)
+
+    def test_a_second_failure_posts_the_reply_and_keeps_the_state(self):
+        self.turn("go", "Answer\n" + memory_block(state={"status": ""}), memory_block(state={"open": 1}))
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        self.assertEqual(self.tool.calls, [])
+
+    def test_a_reply_without_a_block_writes_nothing(self):
+        self.turn("go", "Answer")
+        self.assertEqual((len(self.launcher.calls), self.tool.calls), (1, []))
+
+    def test_memory_off_still_strips_the_block(self):
+        self.conv.memory = None
+        self.turn("go", "Answer\n" + memory_block())
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        self.assertEqual(self.tool.calls, [])
+
+    def test_limits(self):
+        bad = dict(STATE, decisions=["x"] * 16, rejected=[{"option": "a"}], status="s" * 501)
+        self.assertEqual(agent_memory.check(memory_block(bad).split("\n")[1])[0], None)
+        _, error = agent_memory.check(json.dumps({"state": bad, "lessons": [{"kind": "x", "text": "t"}] * 4}))
+        for part in ("status", "decisions", "rejected", "lessons"):
+            self.assertIn(part, error)
+
+    def test_a_failed_state_write_still_posts_the_reply_and_adds_the_lessons(self):
+        self.tool.conflicts = 2
+        lesson = {"kind": "practice", "text": "Ask early."}
+        self.turn("go", "Answer\n" + memory_block(lessons=[lesson]))
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        self.assertEqual(len(self.written("add_agent_lesson")), 1)
 
 
 if __name__ == "__main__":

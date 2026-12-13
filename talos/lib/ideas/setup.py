@@ -12,6 +12,7 @@ from .approval import Approval
 from .client import GaiaIdeasClient
 from .conversation import Conversation
 from .kb import KbSync, sync_as
+from .memory import MemoryStore
 from .progress import NoProgress, ProgressPublisher
 from .render import Renderer
 from .sim_client import SimIdeasClient
@@ -110,9 +111,12 @@ def start(agent, cfg, claude):
 
     launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env))
     kb = KbSync(sync_as(env), int(cfg.get("kbMaxAgeMinutes", 10)))
+    memory = None if source(agent) == "sim" else MemoryStore(tracker.tool, agent.gaia_agent_id or agent.display_name,
+                                                              agent.name)
     conversation = Conversation(agent, client, progress, launcher, kb, project_codes, knowledge_map(agent),
                                 milestones=tracker.milestones, project_ids=tracker.project_ids, renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,
-                                                  cfg.get("prometheusUrl")))
+                                                  cfg.get("prometheusUrl")),
+                                memory=memory)
     approval = Approval(agent, client, tracker)
     worker = IdeaWorker(agent, client, progress, conversation, approval, user_id, job_for=job_for)
     worker.start()
