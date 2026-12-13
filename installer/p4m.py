@@ -1976,10 +1976,15 @@ def _gaia_test_box(src: Path, slot: int | None = None,
 
 def _sync_gaia(box: testenv.GaiaTestContainer) -> None:
     """Copy `box`'s checkout changes in. Run it after anything on the host that writes the checkout."""
+    box.make_writable()                # (also covers slots emptied before _empty did it) a root-run step may have left a runtime folder the copy (www-data) can't write
     try:
         changed = box.sync()
     except testenv.TestEnvError as e:
-        raise P4MError(str(e))
+        try:
+            owners = box.runtime_owners()
+        except testenv.TestEnvError:
+            owners = ""
+        raise P4MError(f"{e}\nruntime folders in {box.name} (owner, mode): {owners}" if owners else str(e))
     box.make_writable()
     info(f"{len(changed)} file(s) synced into {box.name}")
 

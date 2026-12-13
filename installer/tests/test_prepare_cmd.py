@@ -115,5 +115,29 @@ class TestLimitsTest(unittest.TestCase):
                 p4m._test_seconds("PROMETHEUS_TEST_STALL", testenv.TEST_STALL)
 
 
+class SyncGaiaOrderTest(unittest.TestCase):
+    """The runtime folders are made writable before the copy (a root-run step may have left them root-only) and after."""
+
+    def test_writable_then_copy_then_writable(self):
+        calls = []
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-slot3"
+        box.make_writable.side_effect = lambda: calls.append("writable")
+        box.sync.side_effect = lambda: calls.append("sync") or ["a"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            p4m._sync_gaia(box)
+        self.assertEqual(calls, ["writable", "sync", "writable"])
+
+    def test_failed_copy_names_folders_and_owners(self):
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-slot3"
+        box.sync.side_effect = testenv.TestEnvError("tar: output/coverage/mvc: Cannot mkdir")
+        box.runtime_owners.return_value = "output root 755;"
+        with self.assertRaises(p4m.P4MError) as ctx:
+            p4m._sync_gaia(box)
+        self.assertIn("Cannot mkdir", str(ctx.exception))
+        self.assertIn("output root 755", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -753,6 +753,13 @@ class GaiaContainerTest(unittest.TestCase):
         finally:
             testenv.inspect = old
 
+    def test_emptied_tree_gets_writable_runtime_folders(self):
+        with FakeDocker() as docker:
+            self.box._empty()
+        self.assertIn("chmod 777", docker.calls[-1][0][-1])
+        self.assertIn("a+rwX", docker.calls[-1][0][-1])
+        self.assertIn("output", docker.calls[-1][0][-1])
+
     def test_name_is_per_checkout(self):
         other = testenv.GaiaTestContainer(Path(self.tmp.name) / "other", Path(self.tmp.name))
         self.assertTrue(self.box.name.startswith("p4m-test-gaia-"))
