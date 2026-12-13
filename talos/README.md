@@ -910,6 +910,30 @@ when the hold ends or Talos stops. Talos never restarts the engine from here. A 
 "docker": {"autoStart": true, "checkSeconds": 30}
 ```
 
+## Run telemetry (`lib/run_telemetry.py`, `lib/otlp.py`)
+
+Every run (issue, record, idea, event) writes a JSON line to `state/talos.log` when it starts
+(`"event": "agent_run_started"`) and when it finishes (`agent_run_finished`, with outcome, duration, cost and input
+and output tokens): `ts`, `level`, `service` first, as Ares logs. A workflow step whose run request carries a W3C
+`traceparent` (Hermes `meta.traceparent`) logs its trace id as `correlation_id`.
+
+A finished run is also counted in OTLP/HTTP JSON metrics (standard library only, no OTel SDK), sent from a
+background thread so a run never waits; a failed send is dropped with one warning until one works again:
+`p4m_agent_runs_total`, `p4m_agent_run_duration_seconds` (histogram), `p4m_agent_run_tokens_total` (per
+`gen_ai.token.type`) and `p4m_agent_run_cost_usd_total`, with `gen_ai.agent.name`, `gen_ai.request.model`,
+`gen_ai.provider.name` and `outcome` (the GenAI keys Ares pins, conventions 1.37.0). Resource: `service.name=talos`,
+`deployment.environment` from `DEPLOYMENT_ENVIRONMENT` (default `development`). Where they go, read once at start:
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT` when it is set (set but empty: off);
+- else the local stack's host endpoint `http://127.0.0.1:4318` while `p4m obs up` is in effect, so a finished run
+  shows in local Grafana (restart `talos run` after `p4m obs up`);
+- else nothing: Talos runs as before.
+
+The endpoint is the base URL (`/v1/metrics` is added); a loopback collector is reached without `HTTP_PROXY`. A run
+is reported once, even when it is finished again. Not reported: runs a restart closes as `interrupted` (their
+`agent_run_started` line has no `agent_run_finished`), and the last body still queued when Talos exits (the
+exporter thread is a daemon; the next start's totals begin again from zero).
+
 ## State: `state/talos.db` (SQLite)
 
 Readable by other tools while Talos runs (WAL mode), e.g. a future Projects4Me UI panel.
@@ -965,6 +989,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/db.py` | SQLite connection, schema, one-time import of `sessions.json` |
 | `lib/sessions.py` | issue state (`issues` table): session, run count, escalation, in-flight flag |
 | `lib/runs.py` | run records (`runs` table) and the per-run cost calculation |
+| `lib/run_telemetry.py` + `lib/otlp.py` | what a run reports beyond talos.db (JSON log lines, run metrics, the endpoint); a stdlib OTLP/HTTP JSON meter and background exporter |
 | `lib/simbus.py` | sim Hermes connection (SSE): the event source for ideas agents until Hermes carries idea events |
 | `lib/orchestrator/` | orchestrator agents: `policy` (pure: candidates, ranking, slots, the breaker), `worker` (the `Orchestrator`: triggers, sweep, assigning), `state` (its rows in talos.db), `setup` (wires one orchestrator: worker, Gaia user, Hermes listener) |
 | `lib/events/` | events agents: `policy` (pure: trigger match, dedupe key, prompt variables and rendering), `store` (`event_runs`: claim, update, recover), `worker` (queue, one run per event, usage-limit pause), `setup` (wires one agent: Gaia user, worker, Hermes listener) |

@@ -11,6 +11,9 @@ Routing (OBS_ROUTING in p4m.env):
 
 Contract for the services: while the stack is up, p4m sets OTEL_EXPORTER_OTLP_ENDPOINT in the env of the services
 in OTEL_SERVICES; while it is down the variable is not set, which means "telemetry off".
+
+Talos runs on the host, not on the docker network: the stack publishes OTLP/HTTP on the host's loopback only
+(HOST_OTLP_ENDPOINT), and Talos sends there while ENABLED_MARKER exists (talos/lib/run_telemetry.py).
 """
 
 OBS_CONTAINER = "p4m-obs"
@@ -21,6 +24,8 @@ GRAFANA_PORT = 3000
 OTLP_HTTP_PORT = 4318
 OTLP_GRPC_PORT = 4317
 OTLP_ENDPOINT = f"http://{OBS_CONTAINER}:{OTLP_HTTP_PORT}"
+HOST_OTLP_ENDPOINT = f"http://127.0.0.1:{OTLP_HTTP_PORT}"   # for host processes (Talos); loopback, not the LAN
+ENABLED_MARKER = (".p4m", "obs", "enabled")   # under the workspace's dev-tools folder: p4m.py OBS_MARKER
 ROUTING_SETTING = "OBS_ROUTING"
 ROUTINGS = ("subdomain", "path")
 DEFAULT_ROUTING = "subdomain"
@@ -82,6 +87,8 @@ services:
     restart: unless-stopped
     environment:
 {env}
+    ports:
+      - "127.0.0.1:{OTLP_HTTP_PORT}:{OTLP_HTTP_PORT}"
     volumes:
       - {OBS_VOLUME}:/data
     networks: [{network}]

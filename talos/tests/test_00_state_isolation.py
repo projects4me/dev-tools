@@ -1,7 +1,7 @@
 """Keeps the whole test run off the live Talos state (talos.log, talos.db, ...).
 
 Discovery imports test modules alphabetically, so this one runs before any other imports lib.config: it points
-TALOS_STATE_DIR at a temporary directory for the run. Run: python -m unittest discover -s tests"""
+TALOS_STATE_DIR at a temporary directory for the run, and turns run metrics off (lib/run_telemetry.py). Run: python -m unittest discover -s tests"""
 
 import atexit
 import os
@@ -17,6 +17,7 @@ if "TALOS_STATE_DIR" not in os.environ:
     _tmp = tempfile.mkdtemp(prefix="talos-test-state-")
     os.environ["TALOS_STATE_DIR"] = _tmp
     atexit.register(shutil.rmtree, _tmp, True)
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = ""     # set but empty: run metrics off, even while `p4m obs up`
 
 from lib import config  # noqa: E402
 

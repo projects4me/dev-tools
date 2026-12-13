@@ -150,7 +150,9 @@ for development only and is never started by `p4m up`.
   - `subdomain` (default): `https://grafana.<domain>`;
   - `path`: `https://<domain>/grafana`. The container gets `GF_SERVER_ROOT_URL` with the prefix and
     `GF_SERVER_SERVE_FROM_SUB_PATH=true`; the proxy forwards the prefix as is.
-- **OTLP** is reachable only on the docker network: `http://p4m-obs:4318` (HTTP) and `p4m-obs:4317` (gRPC).
+- **OTLP** is reachable on the docker network: `http://p4m-obs:4318` (HTTP) and `p4m-obs:4317` (gRPC). OTLP/HTTP is
+  also published on the host's loopback, `http://127.0.0.1:4318`, for Talos, which runs on the host (port 4318 must
+  be free there); nothing else is published.
 - **Contract for services:** while the stack is up, p4m sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://p4m-obs:4318` in
   gaia, gaia-test*, hermes, hermes-test, collab, ares and mnemosyne when it creates them (`p4m up <service>` after
   `p4m obs up`). While it is down the variable is not set: a service treats a missing endpoint as telemetry off.

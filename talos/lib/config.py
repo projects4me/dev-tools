@@ -96,6 +96,18 @@ def log(msg, agent=None):
             f.write(line + "\n")
 
 
+def log_json(entry):
+    """One JSON line to stdout and state/talos.log, for machines (Loki, jq): ts, level and service first, like Ares'
+    JSON logs, then the entry's fields."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"ts": datetime.now().astimezone().isoformat(timespec="milliseconds"), "level": "info",
+                       "service": "talos", **entry}, ensure_ascii=False, default=str)
+    with _log_lock:
+        print(line, flush=True)
+        with open(STATE_DIR / "talos.log", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
 def now_stamp():
     return datetime.now().strftime("%Y%m%d-%H%M%S")
 
