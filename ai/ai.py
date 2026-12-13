@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from lib.common import AiError, REPOS  # noqa: E402
-from lib import (apitester, context, cost, designreview, doctor, gaiadev, kb, mergegate,  # noqa: E402
+from lib import (apitester, context, cost, designreview, doctor, gaiadev, kb, look, mergegate,  # noqa: E402
                  review, screen, ship, tests, workflow)
 
 
@@ -163,6 +163,12 @@ def build_parser():
     sp = add("screen", screen.cmd_screen, "render one nestor-screen block (stdin) to a PNG under "
              "talos/state/nestor/previews/ (Nestor previews a screen before replying)")
     sp.add_argument("action", choices=["render"])
+
+    sp = add("look", look.cmd_look, "screenshots of Prometheus routes on this branch next to origin/dev, at 390, 768 "
+             "and 1280 px in light and dark (development builds against gaia-dev, signed in as the gaia-mcp.env user)")
+    sp.add_argument("repo", choices=["prometheus"])
+    sp.add_argument("routes", nargs="+", metavar="route", help="app path, e.g. /app/project/adt/issues")
+    sp.add_argument("--signed-out", action="store_true", help="shoot without a session (e.g. the sign-in page)")
 
     sp = add("reply", review.cmd_reply, 'post replies from JSON {"<comment id>": "<reply>"}')
     sp.add_argument("repo", choices=repos)

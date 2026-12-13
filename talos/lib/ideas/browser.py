@@ -41,18 +41,23 @@ def find(configured=None):
                       "set browserBin in dev-tools/talos/config.local.json)")
 
 
-def command(browser, html_path, png_path, width, height, profile, as_root=None):
-    """A throwaway profile keeps it apart from a browser the engineer has open."""
+def headless(browser, width, height, profile, as_root=None):
+    """The headless browser at a window size. A throwaway profile keeps it apart from a browser the engineer has
+    open."""
     cmd = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
            "--no-default-browser-check", "--disable-extensions", "--disable-dev-shm-usage",
            "--disable-background-networking", "--disable-component-update", f"--user-data-dir={profile}",
-           f"--window-size={int(width)},{int(height)}", "--virtual-time-budget=5000", f"--screenshot={png_path}",
-           Path(html_path).resolve().as_uri()]
+           f"--window-size={int(width)},{int(height)}"]
     if as_root is None:
         as_root = os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
     if as_root:
         cmd.insert(1, "--no-sandbox")          # Chromium refuses to run as root with its sandbox
     return cmd
+
+
+def command(browser, html_path, png_path, width, height, profile, as_root=None):
+    return [*headless(browser, width, height, profile, as_root), "--virtual-time-budget=5000",
+            f"--screenshot={png_path}", Path(html_path).resolve().as_uri()]
 
 
 def screenshot(browser, html_path, png_path, width, height, workdir):

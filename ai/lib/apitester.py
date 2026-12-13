@@ -105,13 +105,43 @@ def _credentials(target, profile):
                                                    "password": auth["password"]}
 
 
-def cmd_call(args):
-    """METHOD path [json] against the test API as an api-tester profile, or dev as Agent Odysseus."""
-    base, form = _credentials(args.target, args.profile)
-    status, body = _post_form(base + "/api/v1/token", form)
+def login(target, profile=None, client=None, base=None):
+    """(API base URL, token response) for the test API as an api-tester profile, or dev as Agent Odysseus.
+    `client` (id, secret) signs in through another OAuth client, e.g. Prometheus' own, and `base` at another Gaia
+    (e.g. the local stack's, when gaia-mcp.env names the shared one); both need a password grant."""
+    try:
+        own_base, form = _credentials(target, profile)
+    except (OSError, KeyError) as e:
+        raise AiError(f"no Gaia credentials for {target} ({e}): see dev-tools/gaia-mcp/gaia-mcp.env.example")
+    if (client or base) and form["grant_type"] != "password":
+        raise AiError("signing in with another OAuth client or Gaia needs GAIA_EMAIL and GAIA_PASSWORD in gaia-mcp.env")
+    if client:
+        form.update(client_id=client[0], client_secret=client[1])
+    base = (base or own_base).rstrip("/")
+    try:
+        status, body = _post_form(base + "/api/v1/token", form)
+    except (urllib.error.URLError, OSError) as e:
+        raise AiError(f"can't reach Gaia at {base} ({getattr(e, 'reason', e)}): is the dev stack up (`p4m up`)?")
     if status != 200:
         raise AiError(f"login failed ({status}): {body[:300]}")
-    token = json.loads(body)["access_token"]
+    return base, json.loads(body)
+
+
+def get_json(base, path, token):
+    """GET a Gaia path with a bearer token; the parsed body, or AiError when it isn't a 200."""
+    try:
+        status, body = _request("GET", base + path, headers={"Authorization": f"Bearer {token}"})
+    except (urllib.error.URLError, OSError) as e:
+        raise AiError(f"can't reach Gaia at {base} ({getattr(e, 'reason', e)})")
+    if status != 200:
+        raise AiError(f"GET {path} failed ({status}): {body[:300]}")
+    return json.loads(body)
+
+
+def cmd_call(args):
+    """METHOD path [json] against the test API as an api-tester profile, or dev as Agent Odysseus."""
+    base, grant = login(args.target, args.profile)
+    token = grant["access_token"]
     path = args.path if args.path.startswith("/") else "/api/v1/" + args.path
     path = urllib.parse.quote(path, safe="/?&=:,()[]*@$+%!'")
     data = args.json.encode() if args.json else None
