@@ -126,10 +126,26 @@ def phpunit_args(src, slot=None):
             *(a for g in PHPUNIT_EXCLUDED_GROUPS for a in ("--exclude-group", g))]
 
 
+# p4m's error when the checkout couldn't be copied into the test container (installer/p4m.py _recopy_gaia)
+SETUP_FAILED = re.compile(r"setup failed: (.+)")
+
+
+def no_summary(out):
+    """What a suite that printed no summary reports: `setup failed: <why>` when p4m couldn't prepare the container
+    (not a test result), else `no summary`."""
+    m = SETUP_FAILED.search(out)
+    return f"setup failed: {m.group(1).strip()} (see log)" if m else "no summary (see log)"
+
+
+def setup_failed(summary):
+    """Whether a suite's summary says its container couldn't be prepared (no tests ran)."""
+    return "setup failed: " in summary
+
+
 def phpunit(src, slot=None):
     code, out, log = _run_logged(f"gaia-phpunit{_tag(src, slot)}", _p4m("test", "phpunit", *phpunit_args(src, slot)))
     summary = next((l.strip() for l in reversed(out.splitlines())
-                    if l.startswith(("OK (", "Tests:", "FAILURES!", "ERRORS!"))), "no summary (see log)")
+                    if l.startswith(("OK (", "Tests:", "FAILURES!", "ERRORS!"))), None) or no_summary(out)
     failures = re.findall(r"^\d+\) (\S+)", out, flags=re.M)
     ran, failed = parse_phpunit_counts(summary)
     php = re.search(r"runs PHP (\d[\d.]*)", out)
@@ -182,7 +198,7 @@ def api(src, api_filter=None, prepare=True, slot=None):
     lines = api_summary_lines(modes, summaries) + ([note] if note else [])
     failed = sum(int(f) for _, f, _ in summaries) if summaries else None
     ran = sum(int(p) + int(f) for p, f, _ in summaries) if summaries else None
-    return SuiteResult("api", "\n".join(lines) or "api: no summary (see log)",
+    return SuiteResult("api", "\n".join(lines) or f"api: {no_summary(out)}",
                        re.findall(r"^FAIL (\S+)", out, flags=re.M), log, code, failed, ran)
 
 
@@ -891,7 +907,7 @@ def _run_and_record(args, repo, src, targets, full, suites):
         flaky_here = branch_flaky.get(r.suite, set())
         known = known_failures(repo, r.suite) | set(base.get(r.suite, [])) | flaky_here
         suite_ok, _ = judge(r, known)
-        lines.append(r.summary + ("" if suite_ok or r.summary.startswith("no summary") else
+        lines.append(r.summary + ("" if suite_ok or r.summary.startswith("no summary") or setup_failed(r.summary) else
                                   f"  (exit {r.rc}; see {r.log})"))
         for f in r.failures:
             lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha, flaky_here,

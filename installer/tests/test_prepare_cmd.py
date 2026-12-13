@@ -133,10 +133,97 @@ class SyncGaiaOrderTest(unittest.TestCase):
         box.name = "p4m-test-gaia-slot3"
         box.sync.side_effect = testenv.TestEnvError("tar: output/coverage/mvc: Cannot mkdir")
         box.runtime_owners.return_value = "output root 755;"
-        with self.assertRaises(p4m.P4MError) as ctx:
+        box.run_processes.return_value = []
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(p4m.P4MError) as ctx:
             p4m._sync_gaia(box)
         self.assertIn("Cannot mkdir", str(ctx.exception))
         self.assertIn("output root 755", str(ctx.exception))
+
+    def test_failed_copy_is_retried_once_from_scratch(self):
+        calls = []
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-slot3"
+        box.stop_run_processes.side_effect = lambda: calls.append("stop") or []
+        box.empty.side_effect = lambda: calls.append("empty")
+        box.run_processes.return_value = []
+        results = [testenv.TestEnvError("tar: output/coverage/mvc: Cannot mkdir"), ["a"]]
+
+        def sync():
+            calls.append("sync")
+            r = results.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        box.sync.side_effect = sync
+        with contextlib.redirect_stdout(io.StringIO()):
+            p4m._sync_gaia(box, locked=True)
+        self.assertEqual(calls, ["sync", "stop", "empty", "sync"])
+
+    def test_without_the_lock_the_retry_neither_restarts_nor_empties(self):
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-1234"
+        box.sync.side_effect = testenv.TestEnvError("tar: output/coverage/mvc: Cannot mkdir")
+        box.runtime_owners.return_value = ""
+        box.run_processes.return_value = ["4200 php vendor/bin/phpunit -c tests/phpunit.xml"]
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(p4m.P4MError) as ctx:
+            p4m._sync_gaia(box)
+        box.stop_run_processes.assert_not_called()
+        box.empty.assert_not_called()
+        self.assertEqual(box.sync.call_count, 2)
+        self.assertIn("phpunit.xml (left running", str(ctx.exception))
+
+    def test_a_failed_restart_still_names_the_processes_found(self):
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-slot3"
+        box.sync.side_effect = testenv.TestEnvError("tar: Cannot mkdir")
+        box.runtime_owners.return_value = ""
+        box.run_processes.return_value = ["4200 bash tools/api-tester/harness/run-api-tests.sh"]
+        box.stop_run_processes.side_effect = testenv.TestEnvError("p4m-test-gaia-slot3 did not open port 80 within 30s")
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(p4m.P4MError) as ctx:
+            p4m._sync_gaia(box, locked=True)
+        message = str(ctx.exception)
+        self.assertIn("did not open port 80", message)
+        self.assertIn("run-api-tests.sh (restarted", message)
+
+    def test_a_second_failure_is_setup_failed_with_the_processes_found(self):
+        box = mock.Mock()
+        box.name = "p4m-test-gaia-slot3"
+        box.sync.side_effect = testenv.TestEnvError("tar: output/coverage/mvc: Cannot mkdir")
+        box.runtime_owners.return_value = "output root 755"
+        box.run_processes.return_value = ["4200 bash tools/api-tester/harness/run-api-tests.sh"]
+        box.stop_run_processes.return_value = box.run_processes.return_value
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(p4m.P4MError) as ctx:
+            p4m._sync_gaia(box, locked=True)
+        message = str(ctx.exception)
+        self.assertTrue(message.startswith("setup failed: "))
+        self.assertIn("run-api-tests.sh (restarted to stop them)", message)
+        self.assertEqual(box.sync.call_count, 2)
+
+
+class OrphanTakeoverTest(unittest.TestCase):
+    """A run holding the container's lock stops a killed run's test processes before the tree is touched."""
+
+    def box(self, locked, calls):
+        fake = mock.Mock()
+        fake.stop_run_processes.side_effect = lambda: calls.append("stop") or ["4200 phpunit"]
+        fake.ensure.side_effect = lambda: calls.append("ensure") or False
+        fake.php_version.return_value = ""
+        with mock.patch.object(testenv, "GaiaTestContainer", return_value=fake), \
+                mock.patch.object(testenv, "dockerfile_php_version", return_value=""), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            p4m._gaia_test_box(Path("."), 2, locked=locked)
+        return out.getvalue()
+
+    def test_a_takeover_stops_a_live_orphan_first(self):
+        calls = []
+        said = self.box(True, calls)
+        self.assertEqual(calls, ["stop", "ensure"])
+        self.assertIn("4200 phpunit", said)
+
+    def test_without_the_lock_nothing_is_stopped(self):
+        calls = []
+        self.box(False, calls)
+        self.assertEqual(calls, ["ensure"])
 
 
 if __name__ == "__main__":

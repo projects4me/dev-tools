@@ -213,6 +213,13 @@ checkout that created it; `ensure` recreates the container when any bind source 
 folder). Prometheus test containers have no bind mounts. `ai test gaia --slot K` runs the gaia suites in slot K.
 `phpunit --slot K` needs the slot's database (`p4m test slots setup K`). `p4m test slots status` lists the
 templates with their keys.
+
+A run that takes a Gaia test container's lock (an api run, or any slot run) first restarts the container if test
+processes (the api-tester harness, `vendor/bin/phpunit`) are still running in it: a killed run's `docker exec` dies
+on the host but leaves them writing the tree. A failed copy into the container is retried once: under the lock from
+scratch (orphans stopped, tree emptied, folders made writable), without it only with the folders made writable again.
+A second failure is a `setup failed:` error naming the runtime folders' owners and the processes found, which
+`ai test` reports as `setup failed`, not `no summary`.
 | `p4m clio setup [--project CODE] [--email E]` | Local Clio through Gaia's API as the admin: Ares' client, the Clio agent, its membership and AI on for the project (see Docs collab and Clio) |
 | `p4m repos status` / `sync` / `fix-eol` | Git state; clone + checkout + pull; CRLF→LF for shell scripts |
 | `p4m doctor` | Check tools, WSL, Docker, ports 80/443/5432, hosts file, CA trust, repos |

@@ -170,6 +170,8 @@ def _require(repo, sha, suites, runner):
             result = runner(suite, src)
             if result.summary.startswith("no summary"):
                 raise AiError(f"baseline run of {suite} produced no summary; see {result.log}")
+            if "setup failed: " in result.summary:           # p4m could not prepare the container: no tests ran
+                raise AiError(f"baseline run of {suite} could not set up its container ({result.summary})")
             save(repo, sha, suite, result.failures)
             say(f"baseline {suite}: {len(result.failures)} failing on {sha[:8]}")
     finally:
