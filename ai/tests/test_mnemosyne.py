@@ -212,6 +212,7 @@ class ClassifyTest(unittest.TestCase):
         args = mock.Mock(slot=None, filter=None, no_baseline=True)
         with mock.patch.object(tests, "run_suite", return_value=self.FAILING), \
                 mock.patch.object(tests, "git", return_value="abc"), \
+                mock.patch.object(tests.baseline, "is_clean_base", return_value=False), \
                 mock.patch.object(tests.baseline, "load", return_value={"mnemosyne": ["tests/a.py::t"]}), \
                 mock.patch.object(tests.baseline, "require") as require, \
                 mock.patch.object(tests.results, "tree_fingerprint"), \
