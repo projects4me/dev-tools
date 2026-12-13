@@ -624,6 +624,21 @@ class Gaia:
             raise GaiaError(f"Agent spec {agent_id}: expected specVersion 1, got {json.dumps(payload)[:300]}")
         return payload
 
+    # -- Agent memory (working state and lessons; contract docs/architecture/agent-memory/contract.md) ------------
+
+    def agent_state(self, agent_id, subject_type, subject_id):
+        """The live working state of the agent for one subject, or None."""
+        found = self.find("agentstate", f"((Agentstate.agentId : {agent_id}) AND (Agentstate.subjectType : "
+                                        f"{subject_type}) AND (Agentstate.subjectId : {subject_id}))", limit=1)
+        return found[0] if found else None
+
+    def agent_lessons(self, agent_id, status=None):
+        """The agent's lessons, highest weight first; `status` narrows them (candidate, active, retired)."""
+        query = f"(Agentlesson.agentId : {agent_id})"
+        if status:
+            query = f"({query} AND (Agentlesson.status : {status}))"
+        return sorted(self.find("agentlesson", query, limit=-1), key=lambda r: -(int(r.get("weight") or 0)))
+
 
 class Collab:
     """Doc content writes through the docs collab server (Hermes ADR D-041, Gaia Docs D-017): PUT
@@ -1362,8 +1377,165 @@ class Tools:
         reply = self.g.upload(name, content, {"relatedId": idea["id"], "relatedTo": "idea"})
         return {"uploadId": self._created(reply, "upload")["id"], "key": key, "name": name, "ideaId": idea["id"]}
 
+    # -- Agent memory --------------------------------------------------------------------------
+
+    SUBJECT_TYPES = ("idea", "issue")
+    LESSON_KINDS = ("preference", "practice", "mistake")
+    LESSON_STATUSES = ("candidate", "active", "retired")
+    STATE_MAX = 8000
+    LESSON_TEXT_MAX = 300
+
+    @classmethod
+    def _lesson_text(cls, value):
+        text = str(value or "").strip()
+        if not text or len(text) > cls.LESSON_TEXT_MAX:
+            raise GaiaError(f"text is required and at most {cls.LESSON_TEXT_MAX} characters.")
+        return text
+
+    def _agent_id(self, args):
+        return self.g.agent(args["agent"])["id"]
+
+    def _subject(self, args):
+        if args.get("subject_type") not in self.SUBJECT_TYPES:
+            raise GaiaError("subject_type must be idea or issue.")
+        if not str(args.get("subject_id") or "").strip():
+            raise GaiaError("subject_id is required.")
+        return args["subject_type"], str(args["subject_id"]).strip()
+
+    @staticmethod
+    def _state_view(row):
+        return {"id": row.get("id"), "version": int(row.get("version") or 0), "sessionId": row.get("sessionId"),
+                "state": json.loads(row.get("body") or "{}"), "dateModified": row.get("dateModified")}
+
+    def get_agent_state(self, args):
+        subject_type, subject_id = self._subject(args)
+        row = self.g.agent_state(self._agent_id(args), subject_type, subject_id)
+        if not row:
+            return {"exists": False, "version": None, "state": None}
+        return dict(self._state_view(row), exists=True)
+
+    def put_agent_state(self, args):
+        """Create the state (no version given) or replace it (the version read last); a stale or missing version is
+        a conflict to resolve by rereading, not an error to retry blindly."""
+        subject_type, subject_id = self._subject(args)
+        agent_id = self._agent_id(args)
+        body = self._json_text(args.get("state"), "state")
+        try:
+            parsed = json.loads(body) if body else None
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise GaiaError("state must be a JSON object.")
+        if len(body) > self.STATE_MAX:
+            raise GaiaError(f"state is {len(body)} characters; at most {self.STATE_MAX}.")
+        attrs = {"body": body}
+        if args.get("session_id"):
+            attrs["sessionId"] = args["session_id"]
+        version = args.get("version")
+        if version is not None:
+            try:
+                version = int(version)
+            except (TypeError, ValueError):
+                raise GaiaError("version must be the integer from gaia_get_agent_state.")
+        try:
+            if version is None:
+                attrs.update(agentId=agent_id, subjectType=subject_type, subjectId=subject_id)
+                payload = self.g.request("POST", "agentstate", body={"data": {"type": "agentstate", "attributes": attrs}})
+            else:
+                row = self.g.agent_state(agent_id, subject_type, subject_id)
+                if not row:
+                    raise GaiaError("No working state exists for this subject yet: write it without a version.")
+                attrs["version"] = version
+                payload = self.g.request("PATCH", f"agentstate/{row['id']}", body={"data": {
+                    "type": "agentstate", "id": row["id"], "attributes": attrs}})
+        except GaiaError as e:
+            if e.status == 409:
+                what = "the working state changed since you read it" if version is not None \
+                    else "a working state exists already for this subject"
+                raise GaiaError(f"Version conflict: {what}. Call gaia_get_agent_state, merge, and write again "
+                                "with its version.", 409)
+            raise
+        saved = self.g.flatten(payload)
+        row = saved[0] if saved and saved[0].get("version") is not None else \
+            self.g.agent_state(agent_id, subject_type, subject_id)
+        return {"id": row["id"], "version": int(row.get("version") or 0)}
+
+    @staticmethod
+    def _lesson_view(row):
+        try:
+            evidence = json.loads(row.get("evidence") or "[]")
+        except ValueError:
+            evidence = []
+        return {"id": row.get("id"), "kind": row.get("kind"), "text": row.get("text"), "status": row.get("status"),
+                "weight": int(row.get("weight") or 0), "mergedInto": row.get("mergedInto"), "evidence": evidence}
+
+    def list_agent_lessons(self, args):
+        status = args.get("status")
+        if status and status not in self.LESSON_STATUSES:
+            raise GaiaError("status must be candidate, active or retired.")
+        rows = self.g.agent_lessons(self._agent_id(args), status)
+        return {"count": len(rows), "lessons": [self._lesson_view(r) for r in rows]}
+
+    @staticmethod
+    def _same_text(a, b):
+        return " ".join(str(a or "").lower().split()) == " ".join(str(b or "").lower().split())
+
+    def add_agent_lesson(self, args):
+        """A candidate lesson for the agent; text matching an existing lesson (ignoring case and spacing) adds the
+        evidence to that lesson instead."""
+        agent_id = self._agent_id(args)
+        if args.get("kind") not in self.LESSON_KINDS:
+            raise GaiaError("kind must be preference, practice or mistake.")
+        text = self._lesson_text(args.get("text"))
+        subject_type, subject_id = self._subject(args)
+        ref = {"type": subject_type, "id": subject_id}
+        match = next((r for r in self.g.agent_lessons(agent_id) if r.get("status") != "retired"
+                      and self._same_text(r.get("text"), text)), None)
+        if match:
+            evidence = self._lesson_view(match)["evidence"]
+            if ref not in evidence:
+                evidence.append(ref)
+                self._patch_lesson(match["id"], {"evidence": json.dumps(evidence, ensure_ascii=False)})
+            return {"id": match["id"], "created": False, "evidenceCount": len(evidence)}
+        payload = self.g.request("POST", "agentlesson", body={"data": {"type": "agentlesson", "attributes": {
+            "agentId": agent_id, "kind": args["kind"], "text": text, "status": "candidate", "weight": 0,
+            "evidence": json.dumps([ref], ensure_ascii=False)}}})
+        return {"id": self._created(payload, "lesson")["id"], "created": True, "evidenceCount": 1}
+
+    def _patch_lesson(self, lesson_id, attrs):
+        self.g.request("PATCH", f"agentlesson/{lesson_id}",
+                       body={"data": {"type": "agentlesson", "id": lesson_id, "attributes": attrs}})
+
+    def update_agent_lesson(self, args):
+        """Consolidation: set a lesson's status, weight, text or mergedInto."""
+        attrs = {}
+        for key, attr in (("status", "status"), ("weight", "weight"), ("text", "text"), ("merged_into", "mergedInto")):
+            if args.get(key) is not None:
+                attrs[attr] = args[key]
+        if not attrs:
+            raise GaiaError("Nothing to update: pass status, weight, text and/or merged_into.")
+        if "status" in attrs and attrs["status"] not in self.LESSON_STATUSES:
+            raise GaiaError("status must be candidate, active or retired.")
+        if "weight" in attrs:
+            try:
+                attrs["weight"] = int(attrs["weight"])
+            except (TypeError, ValueError):
+                raise GaiaError("weight must be an integer.")
+        if "text" in attrs:
+            attrs["text"] = self._lesson_text(attrs["text"])
+        if not str(args.get("lesson") or "").strip():
+            raise GaiaError("lesson (the lesson id) is required.")
+        if attrs.get("mergedInto") == args["lesson"]:
+            raise GaiaError("A lesson cannot be merged into itself.")
+        self._patch_lesson(args["lesson"], attrs)
+        return {"updated": args["lesson"], "changedFields": sorted(attrs)}
+
 
 IDEA_ARG = {"type": "string", "description": "The idea's id."}
+AGENT_ARG = {"type": "string", "description": "The agent's name, email or id (gaia_list_agents)."}
+SUBJECT_TYPE_ARG = {"type": "string", "enum": ["idea", "issue"]}
+LESSON_KINDS = Tools.LESSON_KINDS
+LESSON_STATUSES = Tools.LESSON_STATUSES
 DOC_ARG = {"type": "string", "description": "The doc's id (gaia_list_docs lists them)."}
 MARKDOWN_ARG = {"type": "string",
                 "description": "Markdown (CommonMark with tables and strikethrough; raw HTML is escaped). A ```mermaid "
@@ -1579,6 +1751,39 @@ TOOLS = [
                                        "path": {"type": "string", "description": "Absolute path to a PNG."},
                                        "png_base64": {"type": "string", "description": "PNG bytes, base64 (instead of path)."}},
       "required": ["idea", "key"]}),
+    ("gaia_get_agent_state", "get_agent_state",
+     "Read an agent's working state for one subject (an idea or issue): its version and the state object. "
+     "exists is false when there is none yet.",
+     {"type": "object", "properties": {"agent": AGENT_ARG, "subject_type": SUBJECT_TYPE_ARG,
+                                       "subject_id": {"type": "string"}},
+      "required": ["agent", "subject_type", "subject_id"]}),
+    ("gaia_put_agent_state", "put_agent_state",
+     "Write an agent's working state for a subject. Omit version to create it; to replace it pass the version "
+     "gaia_get_agent_state returned. A stale version is refused as a conflict: reread, merge and write again. "
+     "Returns the new version.",
+     {"type": "object", "properties": {"agent": AGENT_ARG, "subject_type": SUBJECT_TYPE_ARG,
+                                       "subject_id": {"type": "string"},
+                                       "state": {"type": ["object", "string"], "description": "The state, a JSON object (at most 8,000 characters)."},
+                                       "version": {"type": "integer"}, "session_id": {"type": "string"}},
+      "required": ["agent", "subject_type", "subject_id", "state"]}),
+    ("gaia_list_agent_lessons", "list_agent_lessons",
+     "List an agent's lessons, highest weight first, optionally by status (candidate, active, retired).",
+     {"type": "object", "properties": {"agent": AGENT_ARG, "status": {"type": "string", "enum": list(LESSON_STATUSES)}},
+      "required": ["agent"]}),
+    ("gaia_add_agent_lesson", "add_agent_lesson",
+     "Propose a lesson candidate for an agent, with the subject it came from as evidence. Text matching an "
+     "existing lesson (ignoring case and spacing) adds the evidence to it instead of creating a row.",
+     {"type": "object", "properties": {"agent": AGENT_ARG, "kind": {"type": "string", "enum": list(LESSON_KINDS)},
+                                       "text": {"type": "string", "description": "At most 300 characters, phrased as an instruction."},
+                                       "subject_type": SUBJECT_TYPE_ARG, "subject_id": {"type": "string"}},
+      "required": ["agent", "kind", "text", "subject_type", "subject_id"]}),
+    ("gaia_update_agent_lesson", "update_agent_lesson",
+     "Consolidation: set a lesson's status, weight, text and/or mergedInto (the id of the lesson it was merged into).",
+     {"type": "object", "properties": {"lesson": {"type": "string", "description": "The lesson's id."},
+                                       "status": {"type": "string", "enum": list(LESSON_STATUSES)},
+                                       "weight": {"type": "integer"}, "text": {"type": "string"},
+                                       "merged_into": {"type": "string"}},
+      "required": ["lesson"]}),
 ]
 
 

@@ -27,6 +27,10 @@ Pure Python standard library, like `p4m`: nothing to install.
 | `gaia_attach_file` | Attach a local screenshot, PDF or text file to an issue (shows in its Files box; max 10 MB) |
 | `gaia_log_time` | Log spent time (default) or an estimate, with a description; a day is 8 hours |
 | `gaia_update_issue` | Change status, priority, type, subject, description, complexity, assignee, milestone, dates or parent |
+| `gaia_get_agent_state` / `gaia_put_agent_state` | An agent's working state for one subject (idea or issue): read it with its `version`; write it without a version to create, or with the version read to replace it. A stale version comes back as a clear "Version conflict" (HTTP 409): reread, merge, write again |
+| `gaia_list_agent_lessons` | An agent's lessons, heaviest first, optionally by status (candidate, active, retired) |
+| `gaia_add_agent_lesson` | A lesson candidate with the subject as evidence; a text matching an existing lesson (ignoring case and spacing) adds evidence to it instead |
+| `gaia_update_agent_lesson` | Consolidation: set a lesson's status, weight, text or `mergedInto` |
 | `gaia_list_docs` | A project's docs by title (filter by text the title contains): id, title, owner, locked, last change, link; `page` past the first 100 (`hasMore`) |
 | `gaia_get_doc` | One doc by id: its metadata, saved content as plain text (or `format: html`), `links` (docs it references / relates to) and `backlinks`, each with its `linkId` and the other doc's project |
 | `gaia_create_doc` | Create a doc in a project, owned by me, optionally with Markdown `content` (appended through the collab server) |
