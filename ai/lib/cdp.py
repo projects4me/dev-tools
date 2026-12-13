@@ -18,6 +18,7 @@ from pathlib import Path
 QUIET = 1.5             # s without a network event before the page counts as settled
 SETTLE_LIMIT = 45       # s a page gets in all; then it is shot as it is
 START_LIMIT = 30        # s for the browser to open its DevTools port
+STEP_ROUNDS = 3         # times a step's expression is redone while the page keeps changing under it
 NETWORK_EVENTS = ("Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFinished",
                   "Network.loadingFailed")
 # Requests that never go quiet and don't change what is drawn: Socket.IO long-polling (Hermes) polls on and on, and
@@ -210,8 +211,32 @@ class Page:
         self.inflight.clear()
         self.call("Page.navigate", url=url)
 
+    def evaluate(self, expression):
+        """The value of a JavaScript expression in the page (JSON-serialisable values only)."""
+        result = self.call("Runtime.evaluate", expression=expression, returnByValue=True)
+        if result.get("exceptionDetails"):
+            raise CdpError(f"script failed: {result['exceptionDetails'].get('text', 'exception')}")
+        return (result.get("result") or {}).get("value")
+
     def png(self):
         return base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"])
+
+
+def run_until_stable(page, expression, loaded, rounds=STEP_ROUNDS):
+    """Run `expression`, let the page settle, and run it again until it returns the same value (at most `rounds`
+    times): a step that makes the page load more (a scroll to the bottom of a list that loads on scroll) is redone
+    on the grown page. A page that never settled (`loaded` False) is not waited for again. Returns (settled, value)."""
+    value = page.evaluate(expression)
+    if not loaded:
+        return False, value
+    for _ in range(rounds):
+        if not page.wait():
+            return False, value
+        again = page.evaluate(expression)
+        if again == value:
+            break
+        value = again
+    return True, value
 
 
 def devtools_port(profile, proc, limit=START_LIMIT):
@@ -246,6 +271,14 @@ def shoot(browser_mod, browser, url, png_path, width, height, workdir, extra=(),
     until it settles and write the PNG. Returns
     False when it was shot before it settled (still loading after SETTLE_LIMIT). The whole browser process tree is
     ended afterwards."""
+    return shoot_steps(browser_mod, browser, url, [(png_path, None)], width, height, workdir, extra, timezone)[0][0]
+
+
+def shoot_steps(browser_mod, browser, url, steps, width, height, workdir, extra=(), timezone=None):
+    """Like `shoot`, but several shots of one page load: `steps` is [(png_path, expression or None)]. Before each
+    shot its expression, if any, runs in the page (e.g. a scroll) and the page settles again. Returns
+    [(settled, value)] per step: settled is False when that shot was taken before the page settled, value the
+    expression's result (None without one)."""
     profile = Path(workdir) / "profile"
     cmd = [*browser_mod.headless(browser, width, height, profile), "--remote-debugging-port=0", *extra,
            "about:blank"]
@@ -257,9 +290,15 @@ def shoot(browser_mod, browser, url, png_path, width, height, workdir, extra=(),
             ws = WebSocket(page_socket(devtools_port(profile, proc)))
             page = Page(ws)
             page.open(url, timezone)
-            done = page.wait()
-            Path(png_path).write_bytes(page.png())
-            return done
+            loaded = page.wait()
+            results = []
+            for png_path, expression in steps:
+                value, done = None, loaded
+                if expression:
+                    done, value = run_until_stable(page, expression, loaded)
+                Path(png_path).write_bytes(page.png())
+                results.append((done, value))
+            return results
         except (OSError, ValueError) as e:
             raise CdpError(f"DevTools: {e}")
         finally:

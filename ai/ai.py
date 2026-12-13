@@ -169,6 +169,12 @@ def build_parser():
     sp.add_argument("repo", choices=["prometheus"])
     sp.add_argument("routes", nargs="+", metavar="route", help="app path, e.g. /app/project/adt/issues")
     sp.add_argument("--signed-out", action="store_true", help="shoot without a session (e.g. the sign-in page)")
+    sp.add_argument("--scroll", metavar="POSITIONS",
+                    help="shoot each page scrolled to these positions of its scroll container: top,middle,bottom "
+                         "or a subset")
+    sp.add_argument("--scroll-container", metavar="SELECTOR",
+                    help="CSS selector of the element to scroll (default: the scrollable element with the largest "
+                         "scroll range among those covering a fifth of the viewport, reported in the output)")
 
     sp = add("reply", review.cmd_reply, 'post replies from JSON {"<comment id>": "<reply>"}')
     sp.add_argument("repo", choices=repos)
