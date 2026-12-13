@@ -61,7 +61,11 @@ class ComposeTest(unittest.TestCase):
         self.assertIn("container_name: p4m-obs", text)
         self.assertIn("networks: [backend]", text)
         self.assertIn("obs_data:/data", text)
-        self.assertNotIn("ports:", text)   # OTLP is for the docker network only
+        # OTLP/HTTP reaches the host's loopback only (Talos), nothing else is published
+        self.assertIn('ports:\n      - "127.0.0.1:4318:4318"\n', text)
+        self.assertEqual(text.count("127.0.0.1:"), 1)
+        self.assertNotIn("4317:", text)
+        self.assertNotIn("3000:", text)
 
 
 class ServiceEnvTest(unittest.TestCase):

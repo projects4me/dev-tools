@@ -78,7 +78,7 @@ LOG_DIR = LOCAL_DIR / "logs"
 CERT_DIR = STATE_DIR / "certs"
 PROXY_DIR = STATE_DIR / "proxy"
 OBS_DIR = STATE_DIR / "obs"
-OBS_MARKER = OBS_DIR / "enabled"   # present while `p4m obs up` is in effect: the proxy routes Grafana, services get OTEL env
+OBS_MARKER = LOCAL_DIR.joinpath(*obs.ENABLED_MARKER)   # present while `p4m obs up` is in effect: the proxy routes Grafana, services get OTEL env
 GITHUB_ORG = "https://github.com/Projects4Me"
 NETWORK = "backend"
 IS_WINDOWS = os.name == "nt"
@@ -1611,6 +1611,7 @@ def cmd_obs(args) -> None:
         if state == "running":
             print(f"Grafana: {obs.grafana_url(domain(), obs_routing())}   (routing: {obs_routing()})")
             print(f"OTLP from containers: {obs.OTLP_ENDPOINT} (gRPC {obs.OBS_CONTAINER}:{obs.OTLP_GRPC_PORT})")
+            print(f"OTLP from the host (Talos): {obs.HOST_OTLP_ENDPOINT}")
         return
     if args.action == "up":
         ensure_network()

@@ -1,6 +1,7 @@
-"""One row per Claude run in state/talos.db: what ran, how it ended, what it cost."""
+"""One row per Claude run in state/talos.db: what ran, how it ended, what it cost. Every run kind (issue, record,
+idea, event) starts and finishes here, so this is also where run_telemetry hears about them."""
 
-from . import db
+from . import db, run_telemetry
 
 STATS = ("turns", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens",
          "peak_context_tokens")
@@ -20,22 +21,30 @@ def start(agent, issue, iteration, model, session_id, resumed, status_at_start, 
                 "INSERT INTO runs (agent, issue, iteration, model, session_id, resumed, status_at_start, started_at, "
                 "summary) VALUES (?,?,?,?,?,?,?,?,?)",
                 (agent, issue, iteration, model, session_id, int(resumed), status_at_start, started_at, summary))
-            return cur.lastrowid
+            run_id = cur.lastrowid
     finally:
         conn.close()
+    run_telemetry.started(run_id, agent, issue, iteration, model, resumed, status_at_start)
+    return run_id
 
 
 def finish(run_id, ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd, stats, log_file):
+    sets = ("ended_at = ?, duration_s = ?, outcome = ?, summary = ?, cost_usd = ?, session_cost_usd = ?, "
+            + ", ".join(f"{k} = ?" for k in STATS) + ", log_file = ?")
+    values = (ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd, *[stats.get(k) for k in STATS],
+              log_file, run_id)
     conn = db.connect()
     try:
         with conn:
-            conn.execute(
-                "UPDATE runs SET ended_at = ?, duration_s = ?, outcome = ?, summary = ?, cost_usd = ?, "
-                "session_cost_usd = ?, " + ", ".join(f"{k} = ?" for k in STATS) + ", log_file = ? WHERE id = ?",
-                (ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd,
-                 *[stats.get(k) for k in STATS], log_file, run_id))
+            # the first finish closes the open row (atomically, so only it reports); a later one only overwrites
+            first = conn.execute(f"UPDATE runs SET {sets} WHERE id = ? AND ended_at IS NULL", values).rowcount == 1
+            if not first:
+                conn.execute(f"UPDATE runs SET {sets} WHERE id = ?", values)
+        row = conn.execute("SELECT agent, issue, model FROM runs WHERE id = ?", (run_id,)).fetchone() if first else None
     finally:
         conn.close()
+    if row:
+        run_telemetry.finished(run_id, row[0], str(row[1]), row[2], outcome, duration_s, cost_usd, stats)
 
 
 def close_unfinished(agent, issue, ended_at, outcome="interrupted"):

@@ -12,7 +12,7 @@ import queue
 import threading
 import time
 
-from . import agent_spec, drain, policy, pool, record_runs
+from . import agent_spec, drain, policy, pool, record_runs, run_telemetry
 from .config import TalosError, log
 
 STEP_EVENT = "workflow.agent.run.requested"
@@ -100,6 +100,7 @@ class StepRunner:
         self.user_id = tracker.user_id()
         self._queue = queue.Queue()
         self._pending = set()
+        self._traceparents = {}     # step id -> the traceparent its run request carried
         self._lock = threading.Lock()
         self._stopped = threading.Event()
         self._workers = pool.Workers(f"steps-{agent.name}", self._loop)
@@ -114,7 +115,14 @@ class StepRunner:
         if sid is None:
             self.dispatcher.on_event(envelope)
             return
-        self.submit(sid, "requested")
+        traceparent = (envelope.get("meta") or {}).get("traceparent")
+        if traceparent:
+            with self._lock:
+                self._traceparents.setdefault(sid, traceparent)   # a repeated request keeps the first trace
+        if not self.submit(sid, "requested"):
+            with self._lock:
+                if sid not in self._pending:     # not queued (stopping): nothing will take it
+                    self._traceparents.pop(sid, None)
 
     def submit(self, sid, source):
         if self._stopped.is_set():
@@ -165,8 +173,10 @@ class StepRunner:
                 sid = self._queue.get(timeout=self.IDLE_CHECK_SECONDS)
             except queue.Empty:
                 continue
+            with self._lock:
+                traceparent = self._traceparents.pop(sid, None)
             try:
-                with drain.GATE.job():
+                with drain.GATE.job(), run_telemetry.correlated(traceparent):
                     self.handle(sid)
             except Exception as e:  # never let one step stop the worker
                 log(f"step {sid} failed in Talos: {e}", self.agent.name)
