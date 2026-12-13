@@ -8,6 +8,7 @@ from datetime import date, datetime
 from .. import runner
 from .. import runs as run_log
 from ..config import STATE_DIR, log
+from . import memory as agent_memory
 from . import plan as plans
 from . import policy, screens, state
 from .context import fresh_context
@@ -15,16 +16,19 @@ from .images import Images
 
 FIX_PLAN = ("The nestor-plan block in your last reply could not be used: {error}. Reply with only the corrected "
             "nestor-plan block (your answer and screens were kept).")
+FIX_MEMORY = ("The agent-memory block in your last reply could not be used: {error}. Reply with only the corrected "
+              "agent-memory block.")
 FLUSH_SECONDS = 0.3          # text is published in small batches, not per token
 
 
 class Conversation:
     def __init__(self, agent, client, progress, launcher, kb, project_codes, map_path, milestones=None,
-                 renderer=None, project_ids=None, images=None):
+                 renderer=None, project_ids=None, images=None, memory=None):
         self.agent, self.client, self.progress, self.launcher, self.kb = agent, client, progress, launcher, kb
         self.project_codes, self.map_path = project_codes, map_path
         self.milestones = milestones          # project name -> its milestone names (None: not checked)
         self.project_ids = project_ids        # () -> project name -> id (None: home project not named)
+        self.memory = memory                  # memory.MemoryStore, or None: memory writes off (replays, the sim)
         self.renderer = renderer              # render.Renderer: screens -> PNG
         self.images = images or Images(client, STATE_DIR / "ideas", agent.name)   # image references -> files
 
@@ -92,6 +96,7 @@ class Conversation:
             return False
         text, raw = plans.extract(reply_text(result))
         text, designed, problems = screens.extract(text)
+        text, memory_raw = agent_memory.extract(text)
         screen_refs, rendered, failed = self._render(idea, designed, problems)
         plan_id = None
         if raw is not None:
@@ -106,8 +111,11 @@ class Conversation:
                     plan_id, error = self._add_plan(idea, fixed, failed, problems, rendered)
                 if error:
                     problems.append(f"The plan in this reply could not be used: {error}")
+        block, session, steps, cost = self._memory_block(idea, memory_raw, result, session, steps, cost, on_run)
         body = (text or "(no reply)") + "".join(f"\n\n> {p}" for p in problems)
         self.client.post(idea["id"], "agent", body, steps=steps, plan_id=plan_id, cost=cost, screens=screen_refs)
+        if block:
+            self.memory.write(idea["id"], block, session)
         log(f"idea #{idea['id']}: replied (${cost:.2f})" + (" with a plan" if plan_id else "")
             + (f", {len(screen_refs)} screen(s)" if screen_refs else ""), self.agent.name)
         return True
@@ -217,6 +225,28 @@ class Conversation:
             state.update(self.agent.name, idea["id"], session_id=session, session_cost_usd=result["cost"],
                          last_ended_at=datetime.now().astimezone().isoformat(timespec="seconds"))
         return session, cost
+
+    def _memory_block(self, idea, raw, result, session, steps, cost, on_run):
+        """The valid memory block of the reply, or None. An invalid one gets one correction round; a failed or
+        stopped round never blocks the reply (the previous state stays). -> (block, session, steps, cost)"""
+        if not self.memory or raw is None:
+            return None, session, steps, cost
+        block, error = agent_memory.check(raw)
+        if not error:
+            return block, session, steps, cost
+        self.progress.publish(idea, {"phase": "step", "text": "The memory block had problems; correcting it"})
+        try:
+            fix, fix_steps, session, fix_cost = self._run(idea, FIX_MEMORY.format(error=error), session,
+                                                          result.get("cost") or 0, on_run)
+        except Exception as e:
+            log(f"idea #{idea['id']}: memory correction failed, state kept: {e}", self.agent.name)
+            return None, session, steps, cost
+        steps, cost = steps + fix_steps, cost + fix_cost
+        fixed = None if fix["is_error"] else agent_memory.extract(reply_text(fix))[1]
+        block, error = agent_memory.check(fixed) if fixed is not None else (None, error)
+        if error:
+            log(f"idea #{idea['id']}: agent-memory block unusable twice, state kept: {error}", self.agent.name)
+        return block, session, steps, cost
 
     @staticmethod
     def _error_text(result):

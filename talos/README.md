@@ -515,6 +515,11 @@ Prometheus ─▶ Gaia ─publish─▶ Hermes ─idea.message.created───�
   publishing `idea.agent.progress`: text in small batches, steps, turns), then posts the reply with its steps, cost
   and screens. A fenced `nestor-plan` JSON block in it is validated (lib/ideas/plan.py; descriptions reduced to plain
   HTML by sanitize.py) and posted as a new plan version; an invalid block gets one correction round.
+- **Agent memory** (lib/ideas/memory.py): the reply's closing `agent-memory` block is always removed from the posted
+  text. When memory writes are on (Gaia ideas; off for replays and the sim), it is validated (one correction round,
+  then the reply is posted and the previous state kept, logged), and after the reply is posted the idea's working
+  state is replaced (with the version read) and its lessons added as candidates, through gaia-mcp. A stopped turn
+  writes nothing; a failed write is logged and never blocks the reply.
 - **Milestone**: every plan issue goes in **Claude-v1** unless the engineer asked for another; Nestor then names
   it (`milestone` in the plan block). Talos uses the project's exact spelling, marks a milestone the project
   doesn't have as new (the plan card shows it), and the gaia MCP client creates it when the issue is created.
