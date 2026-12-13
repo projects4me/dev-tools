@@ -74,6 +74,9 @@ Shipping re-reads the whole conversation on every call, so it runs in a new, sma
   diff (fixing findings), then the one full suite, `ai design-review <repo>` on the final tree and `/ship-issue` with `ai ship --defer-handoff`, and ends with `pr_opened` and the PR number in `pr` (or
   `needs_input`, `blocked`, `escalate` as usual). A session started with "Ship Projects4Me issue" is that ship
   session: ship, never answer `ready_to_ship`.
+- A Prometheus change to `.hbs` or `.scss` files needs screenshots: before shipping, run `dev-tools/ai/ai look prometheus <route>...`
+  on the affected routes (on the final tree), open the pairs and compare them with the issue's expected result. `ai ship` refuses
+  without shots for the current tree; if no route shows the change, put the reason in ship.json `noScreenshots`.
 - The reviews run before the full suite, so fixing findings doesn't cost a second full run. The recorded `ai design-review`
   is one advisory round: list findings you leave in the PR description, and don't re-run it to get it clean.
 - Talos then hands the issue on by its milestone: in an auto-merge milestone Agent Agamemnon gets it and merges it

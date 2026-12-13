@@ -20,7 +20,8 @@ ship.json:
   "outOfScope": "markdown",                        optional
   "notes":      "<p>html</p>",                     tracker notes: decisions, deviations, follow-ups
   "timeNote":   "what the last stretch covered",   optional
-  "sizeReason": "why this can't be split"          required over 15 hand-written files
+  "sizeReason": "why this can't be split",         required over 15 hand-written files
+  "noScreenshots": "why no route shows this"       prometheus .hbs/.scss changes without a recorded `ai look`
 }
 """
 
@@ -28,7 +29,7 @@ import html
 import json
 from pathlib import Path
 
-from . import cost, gaiabase, gaiapack, results, reviewrecord, sizecheck, workflow
+from . import cost, gaiabase, gaiapack, results, reviewrecord, sizecheck, uishots, workflow
 from .common import (AiError, PROJECT_FOR_REPO, REPOS, STATE_DIR, announce_checkout, base_branch, config, git, ody,
                      require_matching_workspace, say, tracker_call)
 
@@ -115,7 +116,7 @@ def commit_message(spec, ref):
     return "\n\n".join(parts)
 
 
-def pr_body(spec, ref, test_lines, review=None):
+def pr_body(spec, ref, test_lines, review=None, screenshots=None):
     sections = [("What", spec["what"]), ("Why", spec["why"]),
                 ("How tested", "```\n" + "\n".join(test_lines + ([review] if review else [])) + "\n```"
                  + (f"\n\n{spec['howTested'].strip()}" if spec.get("howTested") else "")),
@@ -123,7 +124,9 @@ def pr_body(spec, ref, test_lines, review=None):
                 ("Migration impact", spec.get("migration") or "None")]
     if spec.get("outOfScope"):
         sections.append(("Out of scope", spec["outOfScope"]))
-    return "\n\n".join(f"## {t}\n{b.strip()}" for t, b in sections) + f"\n\nRefs {ref}"
+    text = "\n\n".join(f"## {t}\n{b.strip()}" for t, b in sections)
+    shots = uishots.pr_section(screenshots)
+    return text + (f"\n\n{shots}" if shots else "") + f"\n\nRefs {ref}"
 
 
 def notes_html(spec, test_lines):
@@ -198,16 +201,18 @@ def cmd_ship(args):
 
     if committed:
         test_lines, review = progress["testLines"], progress.get("reviewLine")
+        screenshots = progress.get("screenshots")
         say(f"resuming: {head[:8]} already committed and pushed")
     else:
         if workflow.bring_up_to_date(repo, issue) and not args.no_tests:
             raise AiError(f"updated the branch to origin/{base_branch(repo)}, so the tree changed: run the full "
                           f"`dev-tools/ai/ai test {repo}` again, then ship")
+        screenshots = uishots.gate(repo, f"origin/{base_branch(repo)}", spec.get("noScreenshots"))   # cheap: before the suite
         test_lines = (["(tests not applicable: " + args.no_tests + ")"] if args.no_tests else test_gate(repo))
         review = review_line(repo)            # before the commit, which changes the tree fingerprint
     warning = cost_warning(repo, issue)
-    message, notes = commit_message(spec, ref), notes_html(spec, test_lines)
-    body = pr_body(spec, ref, test_lines, review)
+    message, notes = commit_message(spec, ref), notes_html(spec, test_lines) + uishots.notes_html(screenshots)
+    body = pr_body(spec, ref, test_lines, review, screenshots)
     if warning:
         body += "\n\n" + warning
 
@@ -233,13 +238,19 @@ def cmd_ship(args):
     if not committed:
         workflow.commit_files(repo, issue, message, spec["files"], push=True)
         progress = {"commit": git(repo, "rev-parse", "HEAD"), "testLines": test_lines, "reviewLine": review,
-                    "knownChecks": known}
+                    "knownChecks": known, "screenshots": screenshots}
         save_progress(repo, issue, progress)
     elif not progress.get("pr"):
         ody(repo, "git", "push", "-q", "-u", "odysseus", workflow.branch_name(issue))   # in case the push failed
     if not progress.get("pr"):
         progress["pr"] = existing_pr(repo, issue) or workflow.open_pr(repo, issue, spec["title"], body)
         save_progress(repo, issue, progress)
+    attached = progress.setdefault("shotsAttached", [])
+
+    def attached_one(name):
+        attached.append(name)
+        save_progress(repo, issue, progress)
+    uishots.attach(screenshots, issue, lambda **a: tracker_call("attach_file", **a), attached, attached_one)
     notes += sizecheck.tracker_note(size) + cost_note(issue) + (f"<p>{html.escape(warning)}</p>" if warning else "")
     workflow.pr_hand_off(issue, progress["pr"], git(repo, "rev-parse", "--short", "HEAD"),
                          git(repo, "rev-parse", "--short", f"origin/{base_branch(repo)}"),

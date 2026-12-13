@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import apitester, cdp, lookserve, screen
+from . import apitester, cdp, lookserve, results, screen, uishots
 from .common import (AiError, STATE_DIR, devstack_locked, git, p4m, repo_dir, run, run_workspace, say,
                      state_locked)
 
@@ -196,7 +196,9 @@ def cmd_look(args):
     src = repo_dir("prometheus")
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=src)
     base = out_dir()
+    fingerprint = results.tree_fingerprint("prometheus")
     shutil.rmtree(base, ignore_errors=True)
+    uishots.clear()            # its pairs are gone now: a failed run must not leave a record of them
     dists = {side: base / "build" / side for side in SIDES}
     try:
         say(f"building this branch ({branch}) from {src}")
@@ -225,3 +227,12 @@ def cmd_look(args):
     for shot in found:
         say(f"  {shot['route']}  {shot['width']}px {shot['theme']}: {shot['pair']}")
     say(f"single shots: {base / '<route>' / '<width>-<theme>-before.png'} and -after.png")
+    if results.tree_fingerprint("prometheus") != fingerprint:
+        say("WARNING: the tree changed while the shots were taken; `ai ship` won't accept them: run `ai look` again")
+        return 0
+    if slow:
+        say("WARNING: some shots were still loading, so `ai ship` won't take this run as evidence: run `ai look` again")
+        return 0
+    uishots.record(fingerprint, [{"route": s["route"], "width": s["width"], "theme": s["theme"],
+                                  "pair": str(s["pair"])} for s in found])
+    return 0
