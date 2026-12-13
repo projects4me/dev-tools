@@ -30,7 +30,7 @@ the `dev-tools/gaia-mcp` client (same credentials and code as the `gaia` MCP ser
 | `pr <repo> <issue> --title … --body-file …` | PR as Agent Odysseus (+footer), comment the link on the issue, log time, `in_review`, assign the reviewer |
 | `handoff <issue>` | finishes a deferred hand-off (`ship --defer-handoff`): in_review, assign the reviewer, clear the record |
 | `review <repo> <pr> [--open] [--raw] [--issue N]` | reviews + inline threads, marks answered / resolved (GitHub's thread state); bot boilerplate folded to one line each, findings kept in full (`--raw` shows everything). `--issue N` adds the issue's Gaia comments from people since the agent's last comment and the PR's CI, and ends with `NEEDS ADDRESSING: ...` or `NOTHING TO ADDRESS` |
-| `design-review <repo>` | runs the `design-reviewer` agent headless (`claude -p`, read-only tools, the change against `origin/<base>` on stdin) and records its verdict for this exact tree, like `ai test` (`state/design-review-<repo>.json`). Clean = no `blocker` or `should-fix` finding and a readable report (nits are listed, don't block); a tree changed during the review is recorded stale. Exit 0 clean, 1 not. Run it once on the final tree, after the full `ai test`: it is advisory, not a merge condition |
+| `design-review <repo>` | runs the `design-reviewer` agent headless (`claude -p`, read-only tools, the change against `origin/<base>` on stdin) and records its verdict for this exact tree, like `ai test` (`state/design-review-<repo>.json`). Clean = no `blocker` or `should-fix` finding and a readable report (nits are listed, don't block); a tree changed during the review is recorded stale. Exit 0 clean, 1 not. Run it once on the final tree, after the reviews and fixes and the one full `ai test` (the reviews run before the full suite, so a finding never costs a second full run): it is advisory, not a merge condition |
 | `mergecheck <repo> <pr> [--json]` / `merge <repo> <pr>` | the merge gate for an agent PR's head commit (ok/fail/pending, exit 0/1/2), then (`merge`) approve and merge as Agent Agamemnon. Checks: open, CI, recorded tests, mergeable, people, labels, `self` (`agamemnonProtected`). The design review is not a check (adt-5046). `tests` (`RESULT: PASS`) trusts the body `ai ship` wrote: an edited body isn't detected |
 | `reply <repo> <pr> replies.json` | replies to many threads in one call (`{"<comment id>": "<reply>"}`) |
 | `pr-body <repo> <pr> <file.md>` | replace a PR description |
@@ -61,7 +61,7 @@ of this public repo).
 | Kind | Name | Use |
 |---|---|---|
 | skill | `/start-issue <n>` | `ai start`, then dependency + rule checks before coding |
-| skill | `/ship-issue <n>` | tests (agent), design review (agent), notes, approval, `ai commit`, `ai pr` |
+| skill | `/ship-issue <n>` | `--changed` tests, design and correctness review (agents), fixes, one full test run (agent), notes, approval, `ai commit`, `ai pr` |
 | skill | `/address-review <repo> <pr> <issue>` | `ai review --open --issue N` (threads, Gaia comments, CI), changes, re-test, follow-up commit, `ai reply`, `ai pr-body`, tracker |
 | agent | `test-runner` (Haiku) | runs `ai test`, returns pass/fail + unexpected failures only |
 | agent | `design-reviewer` (Sonnet) | reviews the diff against the `### Design` rules (Fowler layering, SOLID) and Gaia review rules |

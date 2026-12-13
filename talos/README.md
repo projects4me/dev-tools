@@ -407,8 +407,8 @@ The default, `"dispatch": "status"`, is the assignment flow below. `talos dispat
    --issue N`), ends `done` without touching the status, and Talos hands the issue back itself (`ai handoff`; for an
    auto-merge milestone on to the merger while the PR is open). `done` with the issue still `in_progress` is flagged `not_handed_back`.
 
-**PR hand-off** (`lib/pr_handoff.py`). The ship session runs the full suite and one advisory round of
-`ai design-review <repo>` on the final tree (clear findings fixed, the rest listed in the PR description; `ai ship`
+**PR hand-off** (`lib/pr_handoff.py`). The ship session runs `ai test --changed`, the design and correctness reviews on the diff (findings fixed), then the one
+full suite and one advisory round of `ai design-review <repo>` on the final tree (what is left is listed in the PR description; `ai ship`
 writes `DESIGN REVIEW: clean` into the PR body only when it was clean), ships with `ai ship --defer-handoff` and ends
 with `pr_opened`. Talos then hands the issue on by its milestone, without reading the design review (adt-5046):
 
