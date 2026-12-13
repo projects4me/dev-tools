@@ -25,6 +25,7 @@ from lib.config import LISTENER, LOCAL_DIR, STATE_DIR, TALOS_DIR, WORKSPACE, Tal
 from lib.dispatcher import Dispatcher, lease_file
 from lib.events import setup as events_setup
 from lib.events import store as event_store
+from lib.ideas import replay as idea_replay
 from lib.ideas import setup as ideas_setup
 from lib.orchestrator import github as orchestrator_github
 from lib.orchestrator import setup as orchestrator_setup
@@ -285,6 +286,20 @@ def cmd_dispatch(args):
     outcome = dispatcher.handle(args.issue)
     print(outcome or "skipped")
     return 0
+
+
+def cmd_idea_replay(args):
+    """Run one idea turn headless against a copy of the knowledge map; nothing is written to Gaia or the live map."""
+    cfg = settings()
+    agent = load_agents(args.agent)[0]
+    if agent.kind != "ideas":
+        raise TalosError(f"'{agent.name}' is a {agent.kind} agent; idea-replay works ideas agents only")
+    out, replied = idea_replay.replay(agent, cfg, ClaudeCli(cfg.get("claudeBin")), args.idea, upto=args.upto,
+                                      keep_map=args.keep_map)
+    print(f"replay written to {out}/replay.json")
+    if not replied:
+        print("nothing was replayed: the message is not the engineer's, or the agent failed (see the writes)")
+    return 0 if replied else 1
 
 
 def _print_docker():
@@ -691,6 +706,14 @@ def build_parser():
     sp.add_argument("issue", type=int)
     sp.add_argument("--dry-run", action="store_true")
     sp.set_defaults(func=cmd_dispatch)
+
+    sp = sub.add_parser("idea-replay", help="replay an idea turn headless: a copy of the knowledge map, no Gaia "
+                                            "writes, no Talos state; the writes go to replay.json")
+    sp.add_argument("agent")
+    sp.add_argument("idea", type=int)
+    sp.add_argument("--upto", help="answer this message id (the idea as it stood then); default: the latest")
+    sp.add_argument("--keep-map", action="store_true", help="keep the map copy beside replay.json")
+    sp.set_defaults(func=cmd_idea_replay)
 
     sp = sub.add_parser("status", help="what is running now (issues and idea turns), with the live transcript's "
                                        "latest steps")

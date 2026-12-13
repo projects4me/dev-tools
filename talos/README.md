@@ -25,6 +25,7 @@ dev-tools/talos/talos status [--steps 20]                  # what is running now
 dev-tools/talos/talos restart --when-idle [--update-runtime]  # drain, then restart (see "Restart when idle")
 dev-tools/talos/talos restart --cancel                     # end a drain without restarting
 dev-tools/talos/talos runs [--issue 3714] [--limit 50]     # per-run stats (issues and idea turns): model, outcome, cost, turns, context
+dev-tools/talos/talos idea-replay nestor 7 [--upto MSG] [--keep-map]  # replay an idea turn on a map copy; writes go to replay.json, not Gaia
 dev-tools/talos/talos reset odysseus 3714 [--model]        # after a manual look: fresh iteration allowance
 dev-tools/talos/talos clean 3714 [--force]                 # issue finished: remove its .runs/issue-N workspace
 dev-tools/talos/talos gc [--dry-run]                       # remove finished issues' workspaces and their p4m test containers, then the Prometheus test images and node_modules volumes no container uses (that prune only on a full gc, not the per-issue one) (also when `talos run` starts and when an issue turns done; a closed issue is removed even with uncommitted changes, the test containers go even when the workspace stays)
