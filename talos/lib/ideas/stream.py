@@ -11,6 +11,7 @@ streamed and turned into a few progress events:
 The agent's tool policy comes from its agent.json: `builtinTools` (--tools: what is loaded at all; each loaded
 tool's schema is in every request), `allowedTools` with permission mode dontAsk (everything else refused), and
 `deniedTools` (deny beats any allow rule from a settings file, and denied tools are left out of the context).
+A bare run (lesson consolidation) has no tools and no MCP servers at all, and one turn.
 """
 
 import json
@@ -25,11 +26,14 @@ from ..config import LOG_DIR, WORKSPACE
 from .steps import describe
 
 
-def build_command(claude, agent, model, system_prompt, mcp=None, session_id=None, new_session_id=None):
+def build_command(claude, agent, model, system_prompt, mcp=None, session_id=None, new_session_id=None, bare=False):
     """The argv; the prompt goes on stdin (no command-line length limit, never parsed as a flag)."""
     cmd = [claude, "-p", "--model", model,
            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
            "--append-system-prompt", system_prompt, "--permission-mode", agent.permission_mode]
+    if bare:
+        return cmd + ["--tools", "", "--strict-mcp-config", "--max-turns", "1"] + (
+            ["--session-id", new_session_id] if new_session_id else [])
     if agent.builtin_tools:
         cmd += ["--tools", agent.builtin_tools]
     if agent.allowed_tools:
@@ -145,7 +149,7 @@ class Launcher:
     def __init__(self, claude, agent, env, mcp=None):
         self.claude, self.agent, self.env, self.mcp = claude, agent, env, mcp
 
-    def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run"):
+    def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run", bare=False):
         cmd = build_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
-                            session_id=session_id, new_session_id=new_session_id)
+                            session_id=session_id, new_session_id=new_session_id, bare=bare)
         return Run(cmd, prompt, self.env, label)

@@ -520,6 +520,17 @@ Prometheus ─▶ Gaia ─publish─▶ Hermes ─idea.message.created───�
   then the reply is posted and the previous state kept, logged), and after the reply is posted the idea's working
   state is replaced (with the version read) and its lessons added as candidates, through gaia-mcp. A stopped turn
   writes nothing; a failed write is logged and never blocks the reply.
+- **Lesson consolidation** (lib/ideas/consolidation.py, contract section 5): after a write that added lessons, when
+  the agent has 10 or more candidates or its active and candidate text is over 16,000 characters, a separate,
+  recorded run of the same agent (subject `lessons` in `talos runs`; no tools, no MCP servers, one turn) gets every
+  active and candidate lesson with its evidence count and answers with a `lesson-set` block: each item an id kept,
+  or a new text with the ids it merges (at most 12,000 characters in all). Kept lessons become active with weight
+  +1; a merge becomes active with the merged weights summed +1 and their evidence; merged lessons are retired with
+  `mergedInto`; every lesson left out of the set (candidate or active) is retired. A failed run or an invalid block
+  (unknown or repeated ids, a merge without evidence or repeating a lesson it doesn't merge, over the limit) changes
+  nothing, and so does a lesson edited during the run (re-read before writing); after a failure the next try waits
+  for 5 more candidates. A Gaia failure part-way through the writes keeps the writes already made (logged). The run
+  happens on the idea worker after the reply is posted. Working state is never touched.
 - **Milestone**: every plan issue goes in **Claude-v1** unless the engineer asked for another; Nestor then names
   it (`milestone` in the plan block). Talos uses the project's exact spelling, marks a milestone the project
   doesn't have as new (the plan card shows it), and the gaia MCP client creates it when the issue is created.

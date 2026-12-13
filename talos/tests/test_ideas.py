@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import agent_spec, db  # noqa: E402
+from lib.ideas import consolidation  # noqa: E402
 from lib.ideas import memory as agent_memory  # noqa: E402
 from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
 from lib.config import TalosError  # noqa: E402
@@ -551,9 +552,10 @@ class FakeLauncher:
     def __init__(self):
         self.replies, self.calls, self.session_cost = [], [], {}
 
-    def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label=""):
+    def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="", bare=False):
         """A reply is the final message, or a list of the run's messages (the last one is the final)."""
         self.calls.append((prompt, session_id))
+        self.bare = bare
         reply = self.replies.pop(0)
         messages = reply if isinstance(reply, list) else [reply]
         text = messages[-1]
@@ -1338,6 +1340,183 @@ class FreshSessionTest(FlowFixture):
         self.assertEqual(agent_spec.session_settings(None), agent_spec.SESSION_DEFAULTS)
         got = agent_spec.session_settings({"idleMinutes": "9", "maxContextTokens": -1, "resetOnCreatedPlan": 0})
         self.assertEqual(got, agent_spec.SESSION_DEFAULTS)
+
+
+class FakeLessons:
+    """gaia-mcp's lesson tools over a dict of rows, as list/add/update behave."""
+
+    def __init__(self, rows):
+        self.rows = {r["id"]: dict({"weight": 0, "mergedInto": None, "kind": "practice"}, **r) for r in rows}
+        self.writes, self.next = [], 1
+
+    def __call__(self, name, args):
+        if name == "list_agent_lessons":
+            return {"lessons": [dict(r) for r in self.rows.values() if r["status"] == args["status"]]}
+        self.writes.append((name, args))
+        if name == "add_agent_lesson":
+            ref = {"type": args["subject_type"], "id": args["subject_id"]}
+            same = next((r for r in self.rows.values() if r["status"] != "retired"
+                         and r["text"].lower() == args["text"].lower()), None)
+            if same:
+                same["evidence"] = same["evidence"] + ([] if ref in same["evidence"] else [ref])
+                return {"id": same["id"], "created": False}
+            lesson_id, self.next = f"new{self.next}", self.next + 1
+            self.rows[lesson_id] = {"id": lesson_id, "kind": args["kind"], "text": args["text"], "status": "candidate",
+                                    "weight": 0, "mergedInto": None, "evidence": [ref]}
+            return {"id": lesson_id, "created": True}
+        if name == "update_agent_lesson":
+            row = self.rows[args["lesson"]]
+            row.update({k: v for k, v in args.items() if k in ("status", "weight")})
+            if "merged_into" in args:
+                row["mergedInto"] = args["merged_into"]
+            return {}
+        return {}
+
+
+def lesson_rows(candidates, active=0):
+    ev = lambda *ids: [{"type": "idea", "id": i} for i in ids]  # noqa: E731
+    return ([{"id": f"c{n}", "text": f"Candidate {n}.", "status": "candidate", "evidence": ev(str(n))}
+             for n in range(candidates)]
+            + [{"id": f"a{n}", "text": f"Active {n}.", "status": "active", "weight": 2, "evidence": ev("a", "b")}
+               for n in range(active)])
+
+
+def lesson_set(*items):
+    return "Done.\n```lesson-set\n" + json.dumps({"lessons": list(items)}) + "\n```"
+
+
+class ConsolidationTest(FlowFixture):
+    """Contract section 5: consolidating an agent's lessons when candidates pile up."""
+
+    def setUp(self):
+        super().setUp()
+        self.lessons = FakeLessons(lesson_rows(10, active=2))
+        self.consolidator = consolidation.Consolidator(self.lessons, "u-1", self.agent, self.launcher)
+
+    def consolidate(self, reply):
+        self.launcher.replies.append(reply)
+        return self.consolidator.after_write()
+
+    def status(self, lesson_id):
+        row = self.lessons.rows[lesson_id]
+        return row["status"], row["weight"], row["mergedInto"]
+
+    def test_the_trigger(self):
+        rows = lesson_rows(9, active=3)
+        self.assertFalse(consolidation.due(rows))
+        self.assertTrue(consolidation.due(lesson_rows(10)))
+        self.assertTrue(consolidation.due(rows + [{"status": "active", "text": "x" * 16000}]))
+        self.assertFalse(consolidation.due([{"status": "active", "text": "x" * 17000}]))   # nothing to consolidate
+        self.consolidator.tool = FakeLessons(rows)
+        self.assertFalse(self.consolidator.after_write())
+        self.assertEqual(self.launcher.calls, [])
+
+    def test_a_run_has_no_subject_and_no_tools_and_sees_every_lesson(self):
+        self.consolidate(lesson_set({"keep": "a0"}))
+        (text, session), = self.launcher.calls
+        self.assertTrue(self.launcher.bare)
+        self.assertIsNone(session)
+        self.assertIn('"id": "c9"', text)
+        self.assertIn('"id": "a1", "kind": "practice", "status": "active", "weight": 2, "evidence": 2', text)
+
+    def test_kept_merged_and_untaken_lessons(self):
+        merged = {"kind": "mistake", "text": "Never bundle fixes.", "merges": ["c0", "c1", "a1"]}
+        self.assertTrue(self.consolidate(lesson_set({"keep": "a0"}, {"keep": "c2"}, merged)))
+        self.assertEqual(self.status("a0"), ("active", 3, None))
+        self.assertEqual(self.status("c2"), ("active", 1, None))
+        new = self.lessons.rows["new1"]
+        self.assertEqual((new["status"], new["weight"], new["kind"]), ("active", 3, "mistake"))
+        self.assertEqual([e["id"] for e in new["evidence"]], ["0", "1", "a", "b"])
+        for lesson_id in ("c0", "c1", "a1"):
+            self.assertEqual(self.status(lesson_id), ("retired", lesson_id == "a1" and 2 or 0, "new1"))
+        self.assertEqual(self.status("c5"), ("retired", 0, None))
+        self.assertEqual(sorted(r["id"] for r in self.lessons.rows.values() if r["status"] == "active"),
+                         ["a0", "c2", "new1"])
+
+    def test_a_merge_that_keeps_one_text_is_not_retired(self):
+        self.consolidate(lesson_set({"kind": "practice", "text": "candidate 0.", "merges": ["c0", "c1"]}))
+        self.assertEqual(self.status("c0"), ("active", 1, None))
+        self.assertEqual(self.status("c1"), ("retired", 0, "c0"))
+
+    def test_an_invalid_or_failed_run_changes_nothing(self):
+        for reply in ("No block.", lesson_set(), lesson_set({"keep": "zz"}), lesson_set({"keep": "c0"}, {"keep": "c0"}),
+                      lesson_set({"kind": "practice", "text": "Invented.", "merges": []}),
+                      lesson_set({"kind": "other", "text": "t", "merges": ["c0"]}),
+                      lesson_set({"keep": ["c0"]}), "```lesson-set\n{nope\n```"):
+            self.consolidator.retry_at = 0
+            self.assertFalse(self.consolidate(reply), reply)
+        self.consolidator.retry_at = 0
+        self.launcher.replies.append("x")
+        with mock.patch.object(self.launcher, "start", side_effect=RuntimeError("claude missing")):
+            self.assertFalse(self.consolidator.after_write())
+        self.assertEqual(self.lessons.writes, [])
+
+    def test_a_failure_waits_for_more_candidates_before_the_next_run(self):
+        self.assertFalse(self.consolidate("No block."))
+        self.assertFalse(self.consolidate(lesson_set({"keep": "a0"})))
+        self.assertEqual(len(self.launcher.calls), 1)
+        self.lessons.rows.update({r["id"]: dict(r, weight=0, mergedInto=None, kind="practice")
+                                  for r in lesson_rows(15) if r["id"] not in self.lessons.rows})
+        self.assertTrue(self.consolidator.after_write())
+        self.assertEqual(self.status("a0"), ("active", 3, None))
+
+    def test_lessons_changed_during_the_run_are_not_overwritten(self):
+        def start(*args, **kwargs):
+            self.lessons.rows["a0"]["status"] = "retired"          # the engineer retires it meanwhile
+            return original(*args, **kwargs)
+        original = self.launcher.start
+        with mock.patch.object(self.launcher, "start", side_effect=start):
+            self.assertFalse(self.consolidate(lesson_set({"keep": "a0"})))
+        self.assertEqual(self.lessons.writes, [])
+
+    def test_a_merge_may_not_repeat_a_lesson_it_does_not_merge(self):
+        rows = lesson_rows(3)
+        for item in ({"kind": "practice", "text": "CANDIDATE  2.", "merges": ["c0", "c1"]},):
+            with self.assertRaisesRegex(ValueError, "repeats c2"):
+                consolidation.parse(lesson_set(item), rows)
+        twice = [{"kind": "practice", "text": "Same.", "merges": [i]} for i in ("c0", "c1")]
+        with self.assertRaisesRegex(ValueError, "another new lesson"):
+            consolidation.parse(lesson_set(*twice), rows)
+
+    def test_evidence_add_agent_lesson_cannot_take_is_dropped(self):
+        rows = [{"id": "c0", "text": "t", "status": "candidate", "evidence": [{"type": "doc", "id": "1"}]}]
+        with self.assertRaisesRegex(ValueError, "no evidence"):
+            consolidation.parse(lesson_set({"kind": "practice", "text": "t2", "merges": ["c0"]}), rows)
+
+    def test_the_new_set_is_limited_to_the_lessons_a_session_loads(self):
+        rows = [{"id": f"c{n}", "text": "x" * 300, "status": "candidate", "evidence": [{"type": "idea", "id": "1"}]}
+                for n in range(41)]
+        reply = lesson_set(*[{"keep": r["id"]} for r in rows])
+        with self.assertRaisesRegex(ValueError, "at most 12000"):
+            consolidation.parse(reply, rows)
+
+    def test_merged_lessons_without_evidence_are_refused(self):
+        rows = [{"id": "c0", "text": "t", "status": "candidate", "evidence": []}]
+        with self.assertRaisesRegex(ValueError, "no evidence"):
+            consolidation.parse(lesson_set({"kind": "practice", "text": "t2", "merges": ["c0"]}), rows)
+
+    def test_a_turn_with_new_lessons_consolidates_after_the_reply(self):
+        tool = FakeMemoryTool(version=1)
+
+        def both(name, args):
+            return self.lessons(name, args) if "lesson" in name else tool(name, args)
+        self.conv.memory = agent_memory.MemoryStore(both, "u-1", "nestor")
+        self.conv.consolidator = consolidation.Consolidator(both, "u-1", self.agent, self.launcher)
+        lesson = {"kind": "practice", "text": "Ask early."}
+        self.turn("go", "Answer\n" + memory_block(lessons=[lesson]), lesson_set({"keep": "a0"}))
+        self.assertEqual(self.replies()[-1]["body"], "Answer")
+        self.assertEqual(len(self.launcher.calls), 2)
+        self.assertEqual(self.status("a0"), ("active", 3, None))
+        self.turn("again", "Answer\n" + memory_block())                 # no new candidates: not checked
+        self.assertEqual(len(self.launcher.calls), 3)
+
+    def test_the_bare_command_has_no_tools_and_no_mcp(self):
+        cmd = stream.build_command("claude", self.agent, "m", "sys", mcp=Path("mcp.json"), new_session_id="s",
+                                   bare=True)
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+        self.assertNotIn("--mcp-config", cmd)
+        self.assertNotIn("--allowedTools", cmd)
+        self.assertEqual(cmd[cmd.index("--max-turns") + 1], "1")
 
 
 if __name__ == "__main__":

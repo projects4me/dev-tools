@@ -23,12 +23,13 @@ FLUSH_SECONDS = 0.3          # text is published in small batches, not per token
 
 class Conversation:
     def __init__(self, agent, client, progress, launcher, kb, project_codes, map_path, milestones=None,
-                 renderer=None, project_ids=None, images=None, memory=None):
+                 renderer=None, project_ids=None, images=None, memory=None, consolidator=None):
         self.agent, self.client, self.progress, self.launcher, self.kb = agent, client, progress, launcher, kb
         self.project_codes, self.map_path = project_codes, map_path
         self.milestones = milestones          # project name -> its milestone names (None: not checked)
         self.project_ids = project_ids        # () -> project name -> id (None: home project not named)
         self.memory = memory                  # memory.MemoryStore, or None: memory writes off (replays, the sim)
+        self.consolidator = consolidator      # consolidation.Consolidator: run after a memory write, when due
         self.renderer = renderer              # render.Renderer: screens -> PNG
         self.images = images or Images(client, STATE_DIR / "ideas", agent.name)   # image references -> files
 
@@ -147,6 +148,8 @@ class Conversation:
         self.client.post(idea["id"], "agent", body, steps=steps, plan_id=plan_id, cost=cost, screens=screen_refs)
         if block:
             self.memory.write(idea["id"], block, session)
+            if block["lessons"] and self.consolidator:   # only new candidates can make it due
+                self.consolidator.after_write(on_run)
         log(f"idea #{idea['id']}: replied (${cost:.2f})" + (" with a plan" if plan_id else "")
             + (f", {len(screen_refs)} screen(s)" if screen_refs else ""), self.agent.name)
         return True

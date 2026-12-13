@@ -12,6 +12,7 @@ from .approval import Approval
 from .client import GaiaIdeasClient
 from .conversation import Conversation
 from .kb import KbSync, sync_as
+from .consolidation import Consolidator
 from .memory import MemoryStore
 from .progress import NoProgress, ProgressPublisher
 from .render import Renderer
@@ -113,10 +114,11 @@ def start(agent, cfg, claude):
     kb = KbSync(sync_as(env), int(cfg.get("kbMaxAgeMinutes", 10)))
     memory = None if source(agent) == "sim" else MemoryStore(tracker.tool, agent.gaia_agent_id or agent.display_name,
                                                               agent.name)
+    consolidator = Consolidator(tracker.tool, memory.agent_id, agent, launcher) if memory else None
     conversation = Conversation(agent, client, progress, launcher, kb, project_codes, knowledge_map(agent),
                                 milestones=tracker.milestones, project_ids=tracker.project_ids, renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,
                                                   cfg.get("prometheusUrl")),
-                                memory=memory)
+                                memory=memory, consolidator=consolidator)
     approval = Approval(agent, client, tracker)
     worker = IdeaWorker(agent, client, progress, conversation, approval, user_id, job_for=job_for)
     worker.start()
