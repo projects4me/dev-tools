@@ -573,6 +573,8 @@ GAIA_TEST_INI = ("zend_extension=opcache", "opcache.enable=1", "opcache.validate
                  "opcache.max_accelerated_files=20000")
 GAIA_TEST_INI_FILE = "/usr/local/etc/php/conf.d/zz-p4m-test.ini"
 REPORTS = "output/api-tester-*-report.json"
+# a test run's processes in a gaia test container (ps args): one running when a run takes the container is an orphan
+RUN_PROCESS = re.compile(r"(?:^|\s)\S*(?:run-api-tests\.sh|vendor/bin/phpunit|tools/api-tester/\S+)(?:\s|$)")
 
 
 def dockerfile_php_version(checkout):
@@ -633,12 +635,12 @@ class GaiaTestContainer(CopiedSourceContainer):
                 and not missing_binds(own):         # a slot outlives the run folder its settings were mounted from
             if self._holds_checkout():
                 return False
-            self._empty()           # a slot that last ran another checkout: copy this one in from scratch
+            self.empty()           # a slot that last ran another checkout: copy this one in from scratch
             return True
         if own:
             _docker("rm", "-f", self.name)
         self._create(shared)
-        self._empty()               # the image holds an old copy of the source
+        self.empty()               # the image holds an old copy of the source
         return True
 
     def php_version(self):
@@ -656,7 +658,7 @@ class GaiaTestContainer(CopiedSourceContainer):
         except OSError:
             return False
 
-    def _empty(self):
+    def empty(self):
         """Start from an empty tree (vendor is a volume); the next sync copies everything."""
         _docker("exec", self.name, "sh", "-c",
                 f"find {self.root} -mindepth 1 -maxdepth 1 ! -name vendor -exec rm -rf {{}} +")
@@ -709,10 +711,32 @@ class GaiaTestContainer(CopiedSourceContainer):
             env_file.unlink(missing_ok=True)
         for extra in list((shared.get("NetworkSettings") or {}).get("Networks") or {})[1:]:
             _docker("network", "connect", extra, self.name, check=False)
+        self._wait_http()
+
+    def _wait_http(self):
         probe = ("for i in $(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/80) 2>/dev/null "
                  "&& exit 0; sleep 0.5; done; exit 1")
         if _docker("exec", self.name, "bash", "-c", probe, check=False).returncode != 0:
             raise TestEnvError(f"{self.name} did not open port 80 within 30s (`docker logs {self.name}`)")
+
+    def run_processes(self):
+        """`pid command` of each test process (api-tester, phpunit, harness) running in the container; [] when it
+        isn't running. Under the container's lock none is the caller's: they are left by a killed run, whose
+        host-side `docker exec` died without stopping them."""
+        r = _docker("top", self.name, "-o", "pid,args", check=False)
+        if r.returncode != 0:
+            return []
+        lines = [l.strip() for l in (r.stdout or "").splitlines()[1:]]
+        return [l for l in lines if l and RUN_PROCESS.search(l.split(None, 1)[-1])]
+
+    def stop_run_processes(self):
+        """Restart the container if test processes are still running in it (they would keep writing the tree while
+        it is emptied and copied); returns their `pid command` lines. The tree and volumes survive a restart."""
+        found = self.run_processes()
+        if found:
+            _docker("restart", "-t", "5", self.name)
+            self._wait_http()
+        return found
 
     def make_writable(self):
         """Create the runtime folders git ignores; Apache (www-data) and root-run tools both write them."""

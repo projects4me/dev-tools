@@ -291,6 +291,7 @@ class TestVerdictTest(unittest.TestCase):
         self.assertIs(wiring.test_verdict(1, "ember: 3 tests, 1 failed\n  FAIL AppUi::Avatar  <-- unexpected\n"
                                              "RESULT: FAIL"), False)
         self.assertIsNone(wiring.test_verdict(1, "no summary (exit 1; see log)\nRESULT: FAIL"))
+        self.assertIsNone(wiring.test_verdict(1, "api: setup failed: could not copy (see log)\nRESULT: FAIL"))
         self.assertIsNone(wiring.test_verdict(2, "no test recipe for x"))
         self.assertIsNone(wiring.test_verdict(1, "FAIL fixture drift\nRESULT: FAIL"))
 

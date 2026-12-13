@@ -18,8 +18,8 @@ def failing(requested, output):
     return [t for t in requested if any(t == f or t in f for f in failed)]
 
 
-# a suite that reported nothing, or a filter that matched nothing: no evidence about the named tests
-NO_RESULT = re.compile(r"no summary|matched no test", re.I)
+# a suite that reported nothing, couldn't set up, or a filter that matched nothing: no evidence about the named tests
+NO_RESULT = re.compile(r"no summary|setup failed|matched no test", re.I)
 API_LINE = re.compile(r"^api \w[\w ]*: (\d+) passed, (\d+) failed", re.M)
 
 

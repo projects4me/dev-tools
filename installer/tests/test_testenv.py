@@ -755,10 +755,38 @@ class GaiaContainerTest(unittest.TestCase):
 
     def test_emptied_tree_gets_writable_runtime_folders(self):
         with FakeDocker() as docker:
-            self.box._empty()
+            self.box.empty()
         self.assertIn("chmod 777", docker.calls[-1][0][-1])
         self.assertIn("a+rwX", docker.calls[-1][0][-1])
         self.assertIn("output", docker.calls[-1][0][-1])
+
+    TOP = ("PID                 COMMAND\n"
+           "4100                apache2 -DFOREGROUND\n"
+           "4200                bash tools/api-tester/harness/run-api-tests.sh --mode backend\n"
+           "4210                php vendor/bin/phpunit -c tests/phpunit.xml\n")
+
+    def test_run_processes_are_the_test_runs_not_apache(self):
+        with FakeDocker(lambda args: self.TOP if args[0] == "top" else "") as docker:
+            found = self.box.run_processes()
+        self.assertEqual(docker.calls[0][0], ("top", self.box.name, "-o", "pid,args"))
+        self.assertEqual([l.split()[0] for l in found], ["4200", "4210"])
+
+    def test_a_process_that_only_mentions_phpunit_is_not_a_test_run(self):
+        top = "PID COMMAND\n4300 rg phpunit tests\n4310 python3 ai test gaia --slot 2\n"
+        with FakeDocker(lambda args: top):
+            self.assertEqual(self.box.run_processes(), [])
+
+    def test_orphans_are_stopped_by_a_restart_before_the_tree_is_touched(self):
+        with FakeDocker(lambda args: self.TOP if args[0] == "top" else "") as docker:
+            found = self.box.stop_run_processes()
+        self.assertEqual(len(found), 2)
+        self.assertEqual(docker.calls[1][0], ("restart", "-t", "5", self.box.name))
+        self.assertIn("/dev/tcp/127.0.0.1/80", docker.calls[2][0][-1])      # serving again before the run goes on
+
+    def test_no_orphans_no_restart(self):
+        with FakeDocker(lambda args: "PID COMMAND\n4100 apache2 -DFOREGROUND\n") as docker:
+            self.assertEqual(self.box.stop_run_processes(), [])
+        self.assertEqual([a[0] for a, _ in docker.calls], ["top"])
 
     def test_name_is_per_checkout(self):
         other = testenv.GaiaTestContainer(Path(self.tmp.name) / "other", Path(self.tmp.name))

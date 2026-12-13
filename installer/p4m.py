@@ -1817,7 +1817,7 @@ def migrate_scratch(src: Path, db: str, slot: int | None = None) -> None:
     """Migrate database `db` (a template's scratch copy of pr4m) with checkout `src`'s code, in its test container
     (slot `slot`'s, whose lock the caller holds), never in gaia-dev."""
     box = _gaia_test_box(src, slot)
-    _sync_gaia(box)                    # the checkout's metadata, not what the container held before
+    _sync_gaia(box, locked=bool(slot))  # the checkout's metadata, not what the container held before
     info(f"migrating {db} with {src}'s metadata in {box.name}")
     run(["docker", "exec", "-w", "/var/www/html", "-e", f"DB_NAME={db}", "-e", "XDEBUG_MODE=off",
          box.name, "php", "cli.php", "migration", "migrate"])
@@ -1951,16 +1951,19 @@ def _test_container(base: str, src: Path, dest: str, wait_port: int | None = Non
     return name
 
 
-def _gaia_test_box(src: Path, slot: int | None = None,
-                   held: contextlib.ExitStack | None = None) -> testenv.GaiaTestContainer:
+def _gaia_test_box(src: Path, slot: int | None = None, held: contextlib.ExitStack | None = None,
+                   locked: bool = False) -> testenv.GaiaTestContainer:
     """`src`'s own Gaia test container (source copied in, OPcache on, Xdebug off), created if needed; in a slot,
     the slot's container on the slot's database. With `held`, the container is marked in use (inuse) for that
-    stack's life, before it is created or started."""
+    stack's life, before it is created or started. `locked`: the caller holds the container's lock, so test
+    processes still running in it are a killed run's, and are stopped before the tree is touched."""
     box = testenv.GaiaTestContainer(src, TEST_STATE_DIR, slot=slot,
                                     db_name=testslots.db_name(slot) if slot else None)
     if held is not None:
         held.enter_context(inuse.using(TEST_STATE_DIR, box.name))
     try:
+        if locked:
+            _stop_run_processes(box)
         if box.ensure():
             info(f"prepared {box.name} for {src} (source copied in; the first sync copies everything)")
         php = box.php_version()
@@ -1974,19 +1977,56 @@ def _gaia_test_box(src: Path, slot: int | None = None,
     return box
 
 
-def _sync_gaia(box: testenv.GaiaTestContainer) -> None:
-    """Copy `box`'s checkout changes in. Run it after anything on the host that writes the checkout."""
-    box.make_writable()                # (also covers slots emptied before _empty did it) a root-run step may have left a runtime folder the copy (www-data) can't write
+def _stop_run_processes(box: testenv.GaiaTestContainer) -> list[str]:
+    """Stop the test processes a killed run left in `box` (the caller holds its lock); say so. Returns them."""
+    found = box.stop_run_processes()
+    if found:
+        warn(f"restarted {box.name} to stop {len(found)} test process(es) an earlier, killed run left running: "
+             + "; ".join(found))
+    return found
+
+
+def _sync_gaia(box: testenv.GaiaTestContainer, locked: bool = False) -> None:
+    """Copy `box`'s checkout changes in. Run it after anything on the host that writes the checkout. A failed copy
+    is retried once (see _recopy_gaia); a second failure is a `setup failed` error. `locked`: the caller holds the
+    container's lock (test_db_lock), so the retry may stop orphaned test processes and empty the tree."""
     try:
+        box.make_writable()            # (also covers slots emptied before empty did it) a root-run step may have left a runtime folder the copy (www-data) can't write
         changed = box.sync()
     except testenv.TestEnvError as e:
-        try:
-            owners = box.runtime_owners()
-        except testenv.TestEnvError:
-            owners = ""
-        raise P4MError(f"{e}\nruntime folders in {box.name} (owner, mode): {owners}" if owners else str(e))
+        warn(f"copy into {box.name} failed ({(str(e).strip().splitlines() or [''])[-1]}); "
+             + ("preparing it again from scratch" if locked else "trying once more"))
+        changed = _recopy_gaia(box, locked)
     box.make_writable()
     info(f"{len(changed)} file(s) synced into {box.name}")
+
+
+def _recopy_gaia(box: testenv.GaiaTestContainer, locked: bool) -> list[str]:
+    """The one retry of a failed copy; returns the files copied. Under the container's lock, orphaned test
+    processes are stopped and the tree emptied first; without it (another run may be using the container) the
+    folders are only made writable again. A second failure raises `setup failed` with the diagnostics."""
+    found = box.run_processes()        # listed before any restart, so the diagnostics name them even if it fails
+    try:
+        if locked:
+            _stop_run_processes(box)
+            box.empty()
+        box.make_writable()
+        return box.sync()
+    except testenv.TestEnvError as e:
+        raise P4MError(_setup_failure(box, e, found, locked))
+
+
+def _setup_failure(box: testenv.GaiaTestContainer, e: Exception, found: list[str], locked: bool) -> str:
+    """The `setup failed:` message for a copy that failed twice: the error, the runtime folders' owners and the
+    test processes found in the container. `ai test` reports the first line as `<suite>: setup failed: ...`."""
+    try:
+        owners = box.runtime_owners()
+    except testenv.TestEnvError:
+        owners = ""
+    procs = "; ".join(found) + (" (restarted to stop them)" if locked else " (left running: not this run's lock)")
+    return (f"setup failed: could not copy {box.checkout} into {box.name}, twice: {e}"
+            + (f"\nruntime folders in {box.name} (folder, owner, mode): {owners}" if owners else "")
+            + "\ntest processes found in it: " + (procs if found else "none"))
 
 
 SEARCH_SEED = "tools/api-tester/harness/seed-search.sh"
@@ -2024,11 +2064,11 @@ def _run_api(args, src: Path, slot: int | None, box: testenv.GaiaTestContainer) 
         return cmd
 
     if args.prepare and slot:              # a clone of the template, not a re-seed; then the sync
-        prepare_slot(test_slots(), slot, src, slot_held=True, sync=lambda: _sync_gaia(box))
+        prepare_slot(test_slots(), slot, src, slot_held=True, sync=lambda: _sync_gaia(box, locked=True))
     else:
         if args.prepare:
             prepare_checkout_test_db(src)  # raises on failure: never test a half-seeded DB
-        _sync_gaia(box)                    # after prepare: it writes the fixtures into the checkout
+        _sync_gaia(box, locked=True)       # (an api run holds the lock) after prepare: it writes the fixtures into the checkout
     if args.regenerate_backend:            # backend.json is generated from the metadata and routes
         gen = run(["docker", "exec", "-w", "/var/www/html", name, "php",
                    "tools/api-tester/bin/generate-backend-apis.php"], check=False, capture=True)
@@ -2073,7 +2113,7 @@ def _run_phpunit(args, slot: int | None, box: testenv.GaiaTestContainer) -> int:
             raise P4MError("postgres is not running - `p4m up postgres` first")
         if not test_slots().pg.exists(testslots.db_name(slot)):
             raise P4MError(f"slot {slot} has no database yet - `p4m test slots setup {slot}` first")
-    _sync_gaia(box)
+    _sync_gaia(box, locked=bool(slot))
     return run(phpunit_command(box.name, testslots.db_name(slot), args.path, args.exclude_group),
                check=False).returncode
 
@@ -2168,9 +2208,10 @@ def cmd_test(args) -> int | None:
         slot = _slot_arg(args)
         fix_eol_in(src, src.name)                 # CRLF scripts break bash in the container
         with contextlib.ExitStack() as held:
-            if t == "api" or slot:                # before the box: a slot's container is emptied for a new checkout
+            locked = t == "api" or bool(slot)
+            if locked:                            # before the box: a slot's container is emptied for a new checkout
                 held.enter_context(test_db_lock(slot))   # the run owns its database (and slot) until it ends
-            box = _gaia_test_box(src, slot, held)
+            box = _gaia_test_box(src, slot, held, locked=locked)
             rc = _run_api(args, src, slot, box) if t == "api" else _run_phpunit(args, slot, box)
         if t == "api":
             ok(f"reports in {src / 'output'}") if rc == 0 else err(f"api tests failed - reports in {src / 'output'}")

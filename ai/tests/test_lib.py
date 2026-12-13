@@ -89,6 +89,17 @@ class GaiaMappingTest(unittest.TestCase):
         self.assertEqual((r.suite, r.ran, r.failed_count), ("phpunit", 120, 0))
         self.assertTrue(tests.judge(r, set())[0])
 
+    def test_a_container_that_could_not_be_set_up_is_setup_failed_not_no_summary(self):
+        out = "  ✗ setup failed: could not copy /src into p4m-test-gaia-slot3, twice: tar: Cannot mkdir\n"
+        with mock.patch.object(tests, "_run_logged", return_value=(1, out, Path("."))), \
+                mock.patch.object(tests, "_p4m", return_value=["p4m"]):
+            php = tests.phpunit("/src")
+            api = tests.api("/src", api_filter="x", prepare=False, slot=3)
+        for r, suite in ((php, "phpunit"), (api, "api")):
+            self.assertTrue(r.summary.startswith(f"{suite}: setup failed: could not copy"), r.summary)
+            self.assertTrue(tests.setup_failed(r.summary))
+            self.assertFalse(tests.judge(r, set())[0])
+
     def test_services_and_tasks_are_covered_by_phpunit_not_the_api_filter(self):
         flt, terms, unmapped = testmap.gaia_api_filter(".", "origin/dev", [
             "core/services/NotificationRelatedEntityResolver.php", "core/tasks/Backfill.php"])
