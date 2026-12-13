@@ -75,6 +75,15 @@ def recent_failures(repo, suite, exclude):
     return found
 
 
+def previous(repo, sha, suite, is_ancestor):
+    """(commit, failing names) of the newest recorded base commit before `sha` that ran `suite` and is_ancestor(commit,
+    sha); (None, None) when there is none, so nothing can be called new on `sha`."""
+    for other, suites in reversed(list(_commits(repo).items())):     # newest saved first
+        if other != sha and suite in suites and is_ancestor(other, sha):
+            return other, suites[suite] or []
+    return None, None
+
+
 def is_clean_base(repo, sha):
     """Whether the checkout is the base commit `sha` itself with no tracked change: its failures are the base's, so
     its own baseline would excuse every one of them."""

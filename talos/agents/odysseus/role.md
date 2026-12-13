@@ -19,7 +19,9 @@ changes for headless work.
   blocks you and what would unblock it.
 - **The full suite fails on tests your diff does not touch** (and the failure is not yours to fix): finish with
   outcome `blocked`, `reason` `base_test_failed` and the failing tests' names in `failingTests`, plus a log
-  excerpt in `comment`. Agent Agamemnon then updates the branch, checks the tests on the base and files the bug.
+  excerpt in `comment`; when `ai test`'s FAIL line names a bug (`[bug <ref> <url>]`), link that bug instead of
+  describing the failure again. Agent Agamemnon then updates the branch, checks the tests on the base and files
+  the bug when none is named.
   For lint, put `ai test`'s `lint: N errors` line and the error lines in `failingTests`; Agamemnon lints the base
   to check.
 - Do not set the issue's status or assignee for `needs_input` or `blocked`; Talos posts your comment and
