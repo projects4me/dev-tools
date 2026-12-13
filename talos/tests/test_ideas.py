@@ -13,7 +13,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import db  # noqa: E402
-from lib.ideas import browser, page, plan, policy, screens, state, stream, styles  # noqa: E402
+from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
+from lib.config import TalosError  # noqa: E402
 from lib.tracker import LinkRefused  # noqa: E402
 from lib.ideas.approval import Approval  # noqa: E402
 from lib.ideas.images import Images  # noqa: E402
@@ -998,8 +999,90 @@ class IdeasFlowTest(TempDb):
         self.assertEqual(state.get("nestor", 7)["session_id"], "sess-1")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class KnowledgeMapTest(TempDb):
+    """D-004: memory is only written from a real turn; a replay works on a copy of the knowledge map."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent = make_agent(extra={"knowledgeMap": "state/map.md"})
+        self.live = self.tmp / "state" / "map.md"
+        self.live.parent.mkdir()
+        self.live.write_bytes(b"# Map\nnotes\n")
+        patcher = mock.patch.object(setup, "WORKSPACE", self.tmp)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_normal_turn_gets_the_live_path(self):
+        self.assertEqual(setup.knowledge_map(self.agent), self.live)
+
+    def test_a_replay_gets_a_copy_and_the_live_map_is_untouched(self):
+        copy = self.tmp / "out" / "map.md"
+        before = self.live.stat().st_mtime_ns
+        self.assertEqual(setup.knowledge_map(self.agent, replay_copy=copy), copy)
+        copy.write_text("a note about a conversation that never happened", encoding="utf-8")
+        self.assertEqual(self.live.read_bytes(), b"# Map\nnotes\n")
+        self.assertEqual(self.live.stat().st_mtime_ns, before)
+
+    def test_a_replay_without_a_live_map_creates_none(self):
+        self.live.unlink()
+        copy = self.tmp / "out" / "map.md"
+        setup.knowledge_map(self.agent, replay_copy=copy)
+        self.assertEqual(copy.read_text(encoding="utf-8"), setup.MAP_TEMPLATE)
+        self.assertFalse(self.live.exists())
+
+    def test_a_replay_agent_edits_only_the_copy_and_reads_gaia(self):
+        agent = make_agent(extra={"knowledgeMap": "state/map.md"}, allowed_tools=[
+            "Read", "Edit(state/map.md)", "mcp__gaia__gaia_get_idea", "mcp__gaia__gaia_create_issue"])
+        copy = self.tmp / "out" / "map.md"
+        self.assertEqual(replay.replay_agent(agent, copy).allowed_tools,
+                         ["Read", "Edit(out/map.md)", "mcp__gaia__gaia_get_idea"])
+
+    def test_the_replay_client_cuts_the_history_and_keeps_writes_to_itself(self):
+        inner = FakeClient()
+        inner.add_idea()
+        for text in ("one", "two", "three"):
+            inner.say(7, text)
+        client = replay.ReplayClient(inner, upto=2)
+        self.assertEqual([m["body"] for m in client.idea(7)["messages"]], ["one", "two"])
+        client.post(7, "agent", "reply")
+        client.add_plan(7, "{}")
+        self.assertEqual(len(inner.messages), 3)
+        self.assertEqual(inner.plans, [])
+        self.assertEqual([w["write"] for w in client.writes], ["post", "plan"])
+        with self.assertRaises(TalosError):
+            client.set_state(7, "working")
+
+
+class ReplayTurnTest(TempDb):
+    def setUp(self):
+        super().setUp()
+        self.agent = make_agent()
+        self.inner, self.launcher = FakeClient(), FakeLauncher()
+        self.inner.add_idea()
+        self.inner.say(7, "Issues that repeat weekly")
+        self.client = replay.ReplayClient(self.inner)
+        self.conv = replay.ReplayConversation(self.agent, self.client, FakeProgress(), self.launcher, FakeKb(), lambda: PROJECTS,
+                                              Path("map.md"), milestones=MILESTONES.get, renderer=FakeRenderer())
+
+    def test_a_replay_turn_leaves_the_idea_state_and_gaia_alone(self):
+        state.update("nestor", 7, session_id="live", session_cost_usd=1.5, answered_upto=0)
+        before = state.get("nestor", 7)
+        self.launcher.replies.append("Questions first.")
+        self.assertTrue(self.conv.replay_turn(7))
+        self.assertEqual(state.get("nestor", 7), before)
+        self.assertEqual(self.launcher.calls[0][1], None)                  # a fresh session, not the live one
+        self.assertEqual(len(self.inner.messages), 1)                      # nothing posted to Gaia
+        self.assertEqual([w["write"] for w in self.client.writes], ["post"])
+
+    def test_a_last_message_that_is_not_the_engineers_is_not_replayed(self):
+        self.inner.post(7, "agent", "hello")
+        self.assertFalse(self.conv.replay_turn(7))
+        self.assertEqual(self.launcher.calls, [])
+
+    def test_a_replay_agent_without_the_live_map_rule_is_refused(self):
+        agent = make_agent(extra={"knowledgeMap": "state/map.md"}, allowed_tools=["Read", "Edit(state/**)"])
+        with self.assertRaises(TalosError):
+            replay.replay_agent(agent, Path("out/map.md"))
 
 
 class FakeDownloads:
@@ -1048,3 +1131,7 @@ class ImagesTest(unittest.TestCase):
         prompt = conv._prompt(data["idea"], data["messages"], data["messages"][2:], {}, [])
         self.assertNotIn("upload:", prompt)
         self.assertEqual(prompt.count("[image "), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -40,12 +40,20 @@ def sim_settings(cfg):
     return sim
 
 
-def knowledge_map(agent):
-    """The agent's map file (agent.json `knowledgeMap`, relative to the workspace), created if missing."""
+def knowledge_map(agent, replay_copy=None):
+    """The agent's map file (agent.json `knowledgeMap`, relative to the workspace), created if missing.
+
+    With `replay_copy` (a path) the live map is only read: its text (or the template, when there is none yet) is
+    copied there and the copy is returned, so a replay or simulation never writes the live map (D-004)."""
     rel = agent.extra.get("knowledgeMap")
     if not rel:
         raise TalosError(f"{agent.name}: agent.json needs knowledgeMap")
     path = WORKSPACE / rel
+    if replay_copy is not None:
+        text = path.read_text(encoding="utf-8") if path.exists() else MAP_TEMPLATE
+        replay_copy.parent.mkdir(parents=True, exist_ok=True)
+        replay_copy.write_text(text, encoding="utf-8")
+        return replay_copy
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(MAP_TEMPLATE, encoding="utf-8")
