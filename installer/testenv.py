@@ -568,11 +568,20 @@ GAIA_WRITABLE = ("logs", "logs/tests", "output", "filesystem", "filesystem/uploa
                  "filesystem/img/user", "filesystem/translations", "filesystem/tmp")
 # Written into the test container only (gaia-dev keeps its settings). Timestamps are checked on every
 # request, so the next request after a sync runs the new code.
-GAIA_TEST_INI = ("zend_extension=opcache", "opcache.enable=1", "opcache.validate_timestamps=1",
+# OPcache is loaded only where PHP doesn't build it in (PHP 8.5 does): loading it twice makes every php start warn
+# "Failed loading Zend extension", which the PHP diagnostics gate counts as an entry in Gaia code. POSIX sh (the
+# startup command runs under the image's sh).
+OPCACHE_LOAD = "php -n -m | grep -qx 'Zend OPcache' || echo zend_extension=opcache"
+GAIA_TEST_INI = ("opcache.enable=1", "opcache.validate_timestamps=1",
                  "opcache.revalidate_freq=0", "opcache.memory_consumption=128",
                  "opcache.max_accelerated_files=20000")
 GAIA_TEST_INI_FILE = "/usr/local/etc/php/conf.d/zz-p4m-test.ini"
 REPORTS = "output/api-tester-*-report.json"
+# The PHP diagnostics gate of Gaia CI (docs/dev/php-diagnostics-gate.md): the logs PHPUnit and Apache write, which a
+# run starts empty, then php -l's log and the report that fails on any entry in Gaia code.
+DIAGNOSTICS_LOGS = ("logs/php-diagnostics-phpunit.log", "logs/php-diagnostics.log")
+LINT_LOG = "logs/php-lint.log"
+DIAGNOSTICS_REPORT = "tools/quality/deprecations-report.php"
 # a test run's processes in a gaia test container (ps args): one running when a run takes the container is an orphan
 RUN_PROCESS = re.compile(r"(?:^|\s)\S*(?:run-api-tests\.sh|vendor/bin/phpunit|tools/api-tester/\S+)(?:\s|$)")
 
@@ -632,7 +641,8 @@ class GaiaTestContainer(CopiedSourceContainer):
             raise TestEnvError(f"{self.base} does not exist - `p4m up` first (its image and settings are reused)")
         own = inspect(self.name)
         if own and not fresh and _running(own) and own.get("Image") == shared.get("Image") \
-                and not missing_binds(own):         # a slot outlives the run folder its settings were mounted from
+                and not missing_binds(own) \
+                and own.get("Args") == self.startup_args(shared):  # started as this code starts it (the test ini)
             if self._holds_checkout():
                 return False
             self.empty()           # a slot that last ran another checkout: copy this one in from scratch
@@ -666,6 +676,7 @@ class GaiaTestContainer(CopiedSourceContainer):
         self.checkout_file.parent.mkdir(parents=True, exist_ok=True)
         self.checkout_file.write_text(norm(self.checkout), encoding="utf-8")
         self.make_writable()        # root-run steps (api-tester reports) create these next: never root-only
+        self.clear_diagnostics()    # the logs the PHP diagnostics gate reads exist again, empty
 
     def run_args(self, shared):
         """(`docker run` arguments before the image, image and command) for a container like `shared`,
@@ -691,9 +702,14 @@ class GaiaTestContainer(CopiedSourceContainer):
         args += ["-w", cfg.get("WorkingDir") or self.root, "--entrypoint", "sh"]
         # gaia-test's process, after writing the test-only PHP ini
         ini = "\\n".join(GAIA_TEST_INI)
-        command = ["-c", f"printf '{ini}\\n' > {GAIA_TEST_INI_FILE} && exec \"$@\"", "sh",
+        command = ["-c", f"{{ {OPCACHE_LOAD}; printf '{ini}\\n'; }} > {GAIA_TEST_INI_FILE} && exec \"$@\"", "sh",
                    *(cfg.get("Entrypoint") or []), *(cfg.get("Cmd") or [])]
         return args, cfg["Image"], command
+
+    def startup_args(self, shared):
+        """The arguments of the container's startup command (docker inspect's `Args`): writes the test ini, then runs
+        gaia-test's process."""
+        return self.run_args(shared)[2]
 
     def env(self, shared):
         """gaia-test's environment with Xdebug off (it only slows the suite down), on the slot's database."""
@@ -757,6 +773,20 @@ class GaiaTestContainer(CopiedSourceContainer):
 
     def fetch_reports(self):
         return self.fetch(REPORTS)
+
+    def clear_diagnostics(self):
+        """Start the PHP diagnostics logs empty and writable by Apache (www-data) and root-run PHPUnit, as CI does."""
+        script = " && ".join(f"rm -f {log} && install -m 666 /dev/null {log}" for log in DIAGNOSTICS_LOGS)
+        _docker("exec", "-w", self.root, self.name, "sh", "-c", script)
+
+    def diagnostics_command(self):
+        """The command line of CI's PHP diagnostics gate in the container: php -l on every PHP file, then the report
+        over the three logs, exiting 1 on any entry in Gaia code, or on a missing log ("Cannot read": clear_diagnostics
+        creates them, so the gate never passes on logs nobody wrote)."""
+        logs = " ".join(DIAGNOSTICS_LOGS)
+        script = (f"bash tools/quality/lint-php.sh {LINT_LOG} && "
+                  f"php {DIAGNOSTICS_REPORT} --fail-on-gaia {logs} {LINT_LOG}")
+        return ["docker", "exec", "-w", self.root, self.name, "sh", "-c", script]
 
 
 # --- prometheus image and dependencies -----------------------------------------------------------

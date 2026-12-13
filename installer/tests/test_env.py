@@ -190,5 +190,40 @@ class RunBashRetryTest(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], ["bash", "x.sh"])
         self.assertEqual(run.call_count, 2)
 
+
+class DiagnosticsCommandTest(unittest.TestCase):
+    """`p4m test diagnostics` runs the gate on the synced tree; a prepared `p4m test api` empties its logs first."""
+
+    def test_the_gate_runs_on_the_synced_tree_and_returns_its_exit_code(self):
+        box = mock.Mock(name="box")
+        box.diagnostics_command.return_value = ["docker", "exec", "gate"]
+        with mock.patch.object(p4m, "_sync_gaia") as sync, \
+                mock.patch.object(p4m, "run", return_value=mock.Mock(returncode=1)) as run:
+            self.assertEqual(p4m._run_diagnostics(2, box), 1)
+        sync.assert_called_once_with(box, locked=True)
+        run.assert_called_once_with(["docker", "exec", "gate"], check=False)
+
+    def _api(self, prepare, clear_error=None):
+        from types import SimpleNamespace
+        import testenv
+        box = mock.Mock(name="box")
+        box.name = "p4m-test-gaia-x"
+        if clear_error:
+            box.clear_diagnostics.side_effect = testenv.TestEnvError(clear_error)
+        args = SimpleNamespace(prepare=prepare, regenerate_backend=False, mode="backend", filter=None)
+        with mock.patch.object(p4m, "prepare_checkout_test_db"), mock.patch.object(p4m, "_sync_gaia"), \
+                mock.patch.object(p4m, "run", return_value=mock.Mock(returncode=0)):
+            rc = p4m._run_api(args, Path("/src"), None, box)
+        return rc, box
+
+    def test_a_prepared_api_run_empties_the_diagnostics_logs(self):
+        self.assertEqual(self._api(True)[1].clear_diagnostics.call_count, 1)
+        self.assertEqual(self._api(False)[1].clear_diagnostics.call_count, 0)     # `ai test --case`: keep them
+
+    def test_logs_that_cannot_be_emptied_stop_the_run(self):
+        with self.assertRaises(p4m.P4MError):
+            self._api(True, clear_error="no such container")
+
+
 if __name__ == "__main__":
     unittest.main()

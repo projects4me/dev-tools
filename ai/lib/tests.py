@@ -164,6 +164,66 @@ def parse_phpunit_counts(summary):
     return int(tests.group(1)), bad
 
 
+# Gaia CI's PHP diagnostics gate (`p4m test diagnostics`): deprecations-report.php's markdown
+DIAGNOSTICS_TOTALS = re.compile(r"^(\d+) entries: (\d+) in Gaia code, (\d+) in vendor\.$", re.M)
+DIAGNOSTICS_GROUP = re.compile(r"^### (.+?) x\d+: (.*)$")
+DIAGNOSTICS_MISSING = re.compile(r"^Cannot read (\S+)", re.M)
+DIAGNOSTICS_ROW = re.compile(r"^\| (.+?) \| \d+ \|$")
+GAIA_ROOT = "/var/www/html/"
+DIAGNOSTICS_SHOWN = 5
+DIAGNOSTICS_DOC = "gaia/docs/dev/php-diagnostics-gate.md"
+
+
+def parse_diagnostics(out):
+    """(entries in Gaia code, in vendor, ['file:line Level: pattern' per Gaia location]) from the report, or None
+    when it printed no totals."""
+    totals = DIAGNOSTICS_TOTALS.search(out)
+    if not totals:
+        return None
+    failures, in_gaia, group = [], False, None
+    for line in out.splitlines():
+        if line.startswith("## "):
+            in_gaia = line == "## Gaia code"
+            continue
+        if not in_gaia:
+            continue
+        g = DIAGNOSTICS_GROUP.match(line)
+        if g:
+            group = f"{g.group(1)}: {g.group(2)}"
+            continue
+        row = DIAGNOSTICS_ROW.match(line)
+        if row and group and row.group(1) != "Location":
+            name = f"{row.group(1).removeprefix(GAIA_ROOT).removeprefix('./')} {group}"
+            if name not in failures:        # php -l's CLI logs a file twice: as ./path and as /var/www/html/path
+                failures.append(name)
+    return int(totals.group(2)), int(totals.group(3)), failures
+
+
+def diagnostics(src, slot=None):
+    """CI's PHP diagnostics gate on the logs this run's api and phpunit wrote in the container (the prepared api run
+    empties them first), plus php -l: any deprecation or warning in Gaia code fails, vendor's don't; nothing is
+    baselined (dev has none)."""
+    code, out, log = _run_logged(f"gaia-diagnostics{_tag(src, slot)}",
+                                 _p4m("test", "diagnostics", "--src", str(src), *_slot_args(slot)))
+    parsed = parse_diagnostics(out)
+    missing = DIAGNOSTICS_MISSING.search(out)
+    if parsed is None and missing:
+        return SuiteResult("diagnostics", f"diagnostics: {missing.group(1)} is missing: the api and phpunit runs write "
+                                          "it; run the whole `ai test gaia`", [], log, code or 1)
+    if parsed is None:
+        return SuiteResult("diagnostics", no_summary(out), [], log, code)
+    gaia, vendor, failures = parsed
+    if not gaia:
+        return SuiteResult("diagnostics", f"diagnostics: OK, no PHP deprecation or warning in Gaia code "
+                                          f"({vendor} in vendor, not gated)", [], log, code, 0)
+    lines = [f"diagnostics: {gaia} PHP deprecation(s) or warning(s) in Gaia code: CI's gate fails"]
+    lines += [f"  {f}" for f in failures[:DIAGNOSTICS_SHOWN]]
+    if len(failures) > DIAGNOSTICS_SHOWN:
+        lines.append(f"  … {len(failures) - DIAGNOSTICS_SHOWN} more (see log)")
+    lines.append(f"from PHPUnit, the api run and php -l; how to reproduce: {DIAGNOSTICS_DOC}")
+    return SuiteResult("diagnostics", "\n".join(lines), failures, log, code or 1, len(failures))
+
+
 API_MODES = ["backend", "acl", "client"]
 SEARCH_CATALOG = "tools/api-tester/apis/search.json"
 
@@ -502,7 +562,7 @@ FIXTURE_DRIFT = ("fixtures/default.json differs from what prepare-test-db.sh wri
 
 SUITES = {
     # api first: it prepares the test DB, and the harness rewrites the fixture that tests/tools read (as CI does)
-    "gaia": ["api", "phpunit"],
+    "gaia": ["api", "phpunit", "diagnostics"],     # diagnostics last: it reads the logs the other two wrote
     "prometheus": ["lint", "ember"],
     "hermes": ["hermes"],
     "ares": ["pytest"],
@@ -510,6 +570,9 @@ SUITES = {
     "mnemosyne": ["mnemosyne"],
     "dev-tools": ["unittest"],
 }
+
+# Gates rather than tests: their errors don't flake and the base has none, so they are never baselined or re-run.
+GATE_SUITES = ("lint", "diagnostics")
 
 # The suite an explicit --filter narrows, per repo; the other repos' suites always run whole, so --filter is refused.
 FILTER_SUITE = {"prometheus": "ember", "gaia": "api", "mnemosyne": "mnemosyne"}
@@ -558,6 +621,7 @@ def run_suite(repo, suite, src, targets=None, slot=None):
         say(COLD_NOTICE)        # before the run: an agent's 2-minute Bash default would kill it mid-install
     return {"api": lambda: api(src, targets.get("api"), slot=slot),
             "phpunit": lambda: phpunit(src, slot),
+            "diagnostics": lambda: diagnostics(src, slot),
             "lint": lambda: lint(src),
             "ember": lambda: ember(src, targets.get("ember")),
             "hermes": lambda: hermes(src),
@@ -594,9 +658,9 @@ WHOLE_RERUN_REPOS = {"hermes", "ares", "deltos", "dev-tools"}   # quick suites t
 def branch_rerun_targets(repo, suite, names):
     """The run_suite targets that re-run `names` of `suite` on the branch: by name where the runner filters (gaia api,
     mnemosyne, ember: QUnit matches its filter against `module: test`), the whole suite where it can't but is quick
-    (phpunit, hermes, ares, deltos, dev-tools); None for the rest (lint, whose errors don't flake; gaia acl, client and
-    search), which is not re-run."""
-    if suite == "lint":
+    (phpunit, hermes, ares, deltos, dev-tools); None for the rest (GATE_SUITES, whose errors don't flake; gaia acl,
+    client and search), which is not re-run."""
+    if suite in GATE_SUITES:
         return None
     if repo == "prometheus" and suite == "ember":
         return {"ember": testmap.qunit_regex(names)}
@@ -655,7 +719,7 @@ def report_base_failures(repo, sha, runs, base, excused):
     branch, left = None, basebugs.MAX_PER_RUN
     for r in runs:
         on_base = set(base.get(r.suite) or []) - excused.get(r.suite, set())
-        if r.suite == "lint" or not set(r.failures) & on_base:
+        if r.suite in GATE_SUITES or not set(r.failures) & on_base:
             continue
         previous, passed = baseline.previous(repo, sha, r.suite, lambda a, b: is_ancestor(repo, a, b))
         names = basebugs.new_on_base(r.failures, on_base, passed, ())
@@ -885,7 +949,8 @@ def _run_and_record(args, repo, src, targets, full, suites):
         say("clean checkout of the base commit: its baseline is not applied (only config.json knownFailures)")
     base = baseline.load(repo, sha) if sha and not on_base else {}
     suspects = [r.suite for r in runs
-                if r.suite != "lint" and set(r.failures) - known_failures(repo, r.suite) - set(base.get(r.suite, []))]
+                if r.suite not in GATE_SUITES
+                and set(r.failures) - known_failures(repo, r.suite) - set(base.get(r.suite, []))]
     if suspects and sha and not on_base and not args.no_baseline and repo != "dev-tools":
         base = baseline.require(repo, sha, suspects, lambda suite, wt: run_suite(repo, suite, wt, slot=slot))
 

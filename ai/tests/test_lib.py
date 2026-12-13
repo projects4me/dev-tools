@@ -77,7 +77,7 @@ class GaiaMappingTest(unittest.TestCase):
         self.assertEqual(tests.phpunit_args("/src"), ["--src", "/src", "--exclude-group", "quarantine"])
         self.assertEqual(tests.phpunit_args("/src", 2),
                          ["--src", "/src", "--slot", "2", "--exclude-group", "quarantine"])
-        self.assertEqual(tests.SUITES["gaia"], ["api", "phpunit"])
+        self.assertEqual(tests.SUITES["gaia"], ["api", "phpunit", "diagnostics"])
 
     def test_phpunit_reports_the_runs_counts_and_skipped_tests_do_not_fail(self):
         out = "OK, but incomplete, skipped, or risky tests!\nTests: 120, Assertions: 300, Skipped: 4."
@@ -800,6 +800,83 @@ class FixtureDriftTest(unittest.TestCase):
     def test_matching_harness_output_passes(self):
         rc, _, _ = self._run("committed")
         self.assertEqual(rc, 0)
+
+
+class DiagnosticsSuiteTest(unittest.TestCase):
+    """`ai test gaia`'s diagnostics suite: Gaia CI's PHP diagnostics gate, read from deprecations-report.php."""
+
+    REPORT = ("# PHP deprecations and warnings\n\n7 entries: 3 in Gaia code, 4 in vendor.\n\n## Gaia code\n\n"
+              "### Deprecated x2: Implicitly marking parameter $a as nullable is deprecated\n\n"
+              "Example: `PHP Deprecated:  Implicitly ...`\n\n| Location | Count |\n|---|---|\n"
+              "| /var/www/html/app/A.php:12 | 1 |\n| ./app/A.php:12 | 1 |\n| /var/www/html/app/B.php:3 | 1 |\n\n"
+              "### Warning x1: Undefined array key \"x\"\n\nExample: `x`\n\n| Location | Count |\n|---|---|\n"
+              "| /var/www/html/app/C.php:40 | 1 |\n\n## Vendor\n\n### Deprecated x4: old\n\nExample: `y`\n\n"
+              "| Location | Count |\n|---|---|\n| /var/www/html/vendor/v/V.php:1 | 4 |\n\n"
+              "3 PHP deprecations or warnings in Gaia code: the gate fails.\n")
+    CLEAN = ("# PHP deprecations and warnings\n\n4 entries: 0 in Gaia code, 4 in vendor.\n\n## Gaia code\n\nNone.\n\n"
+             "## Vendor\n\n### Deprecated x4: old\n\n| Location | Count |\n|---|---|\n"
+             "| /var/www/html/vendor/V.php:1 | 4 |\n")
+
+    def _run(self, out, code):
+        with mock.patch.object(tests, "_run_logged", return_value=(code, out, Path("x.log"))) as run, \
+                mock.patch.object(tests, "_p4m", side_effect=lambda *a: ["p4m", *a]):
+            r = tests.diagnostics("/src", slot=2)
+        return r, run
+
+    def test_entries_in_gaia_code_fail_and_are_named_by_location(self):
+        r, run = self._run(self.REPORT, 1)
+        self.assertEqual(r.failures, [
+            "app/A.php:12 Deprecated: Implicitly marking parameter $a as nullable is deprecated",
+            "app/B.php:3 Deprecated: Implicitly marking parameter $a as nullable is deprecated",
+            'app/C.php:40 Warning: Undefined array key "x"'])
+        self.assertTrue(r.summary.startswith("diagnostics: 3 PHP deprecation(s) or warning(s) in Gaia code"))
+        self.assertIn(tests.DIAGNOSTICS_DOC, r.summary)
+        self.assertFalse(tests.judge(r, set())[0])
+        cmd = run.call_args[0][1]
+        self.assertEqual((cmd[:4], cmd[-2:]), (["p4m", "test", "diagnostics", "--src"], ["--slot", "2"]))
+
+    def test_vendor_entries_alone_pass(self):
+        r, _ = self._run(self.CLEAN, 0)
+        self.assertEqual((r.failures, r.rc), ([], 0))
+        self.assertIn("4 in vendor, not gated", r.summary)
+        self.assertTrue(tests.judge(r, set())[0])
+
+    def test_a_report_that_did_not_run_is_a_failure(self):
+        r, _ = self._run("php: not found\n", 127)
+        self.assertTrue(r.summary.startswith("no summary"))
+        self.assertFalse(tests.judge(r, set())[0])
+
+    def test_a_missing_log_fails_and_says_to_run_the_whole_suite(self):
+        r, _ = self._run("wrote 0 entries to logs/php-lint.log\nCannot read logs/php-diagnostics.log\n", 1)
+        self.assertEqual(r.summary, "diagnostics: logs/php-diagnostics.log is missing: the api and phpunit runs write "
+                                    "it; run the whole `ai test gaia`")
+        self.assertFalse(tests.judge(r, set())[0])
+
+    def test_it_runs_after_api_and_phpunit_and_is_never_baselined(self):
+        self.assertEqual(tests.SUITES["gaia"], ["api", "phpunit", "diagnostics"])
+        self.assertIn("diagnostics", tests.GATE_SUITES)
+        self.assertIsNone(tests.branch_rerun_targets("gaia", "diagnostics", ["app/A.php:12 x"]))
+        self.assertIsNone(tests.recheck_filter("gaia", "diagnostics", ["app/A.php:12 x"]))
+
+    # deprecations-report.php's output, recorded from a real `p4m test diagnostics` run (2026-12-13) on a checkout
+    # with an implicitly nullable parameter: the contract the parser reads (the pattern masks digits, pNm; the example
+    # keeps them)
+    RECORDED = (
+        "# PHP deprecations and warnings\n\n2 entries: 2 in Gaia code, 0 in vendor.\n\n## Gaia code\n\n"
+        "### Deprecated x2: Gaia\\MVC\\REST\\Controllers\\pNmDiagProbe(): Implicitly marking parameter $X as nullable "
+        "is deprecated, the explicit nullable type must be used instead\n\n"
+        "Example: `Gaia\\MVC\\REST\\Controllers\\p4mDiagProbe(): Implicitly marking parameter $a as nullable is "
+        "deprecated, the explicit nullable type must be used instead`\n\n| Location | Count |\n|---|---|\n"
+        "| ./app/api/v1/controllers/ActivityController.php:23 | 1 |\n"
+        "| /var/www/html/app/api/v1/controllers/ActivityController.php:23 | 1 |\n\n\n## Vendor\n\nNone.\n"
+        "2 PHP deprecations or warnings in Gaia code: the gate fails.\n")
+
+    def test_the_recorded_real_report_names_its_one_location(self):
+        r, _ = self._run(self.RECORDED, 1)
+        self.assertEqual(r.failures, ["app/api/v1/controllers/ActivityController.php:23 Deprecated: "
+                                      "Gaia\\MVC\\REST\\Controllers\\pNmDiagProbe(): Implicitly marking parameter $X "
+                                      "as nullable is deprecated, the explicit nullable type must be used instead"])
+        self.assertFalse(tests.judge(r, set())[0])
 
 
 class TestSlotAndTimerLock(unittest.TestCase):
