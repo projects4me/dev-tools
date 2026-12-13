@@ -656,6 +656,7 @@ class GaiaTestContainer(CopiedSourceContainer):
         self.manifest_file.unlink(missing_ok=True)
         self.checkout_file.parent.mkdir(parents=True, exist_ok=True)
         self.checkout_file.write_text(norm(self.checkout), encoding="utf-8")
+        self.make_writable()        # root-run steps (api-tester reports) create these next: never root-only
 
     def run_args(self, shared):
         """(`docker run` arguments before the image, image and command) for a container like `shared`,
@@ -711,6 +712,13 @@ class GaiaTestContainer(CopiedSourceContainer):
         dirs = " ".join(GAIA_WRITABLE)
         _docker("exec", "-w", self.root, self.name, "sh", "-c",
                 f"mkdir -p {dirs} && chmod 777 {dirs} && chmod -R a+rwX logs output", check=False)
+
+    def runtime_owners(self):
+        """`folder owner mode` for each existing runtime folder, for the message of a failed copy ("" if unreadable)."""
+        dirs = " ".join(GAIA_WRITABLE)
+        r = _docker("exec", "-w", self.root, self.name, "sh", "-c",
+                    f"stat -c '%n %U %a' {dirs} 2>/dev/null", check=False)
+        return "; ".join(l for l in (r.stdout or "").splitlines() if l.strip())
 
     def clear_reports(self):
         """Remove earlier runs' api-tester reports, so only this run's are copied back."""
