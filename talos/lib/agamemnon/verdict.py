@@ -1,9 +1,9 @@
-"""What Agamemnon reads from `ai test`'s verdict lines ("  FAIL <name>  (known…)" / "  <-- unexpected"): the one
-place for that format, shared by test-base and lint-base."""
+"""What Agamemnon reads from `ai test`'s verdict lines ("  FAIL <name>  (known…)" / "(flaky…)" /
+"<-- unexpected"): the one place for that format, shared by test-base and lint-base."""
 import re
 
 # one failing test or lint error; the name may hold spaces (ember, lint messages), the label is split off
-FAIL_LINE = re.compile(r"^\s+FAIL (.+?)(?:\s{2,}(?:\(known[^)]*\)|<-- unexpected))?\s*$", re.M)
+FAIL_LINE = re.compile(r"^\s+FAIL (.+?)(?:\s{2,}(?:\((?:known|flaky)[^)]*\)|<-- unexpected))?\s*$", re.M)
 
 
 def failures(output):

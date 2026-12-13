@@ -103,8 +103,11 @@ def qunit_filter(test_files, modules):
     """A QUnit /regex/i filter matching exactly these modules, or None (case-insensitive: ember test
     lowercases the filter it passes to QUnit)."""
     names = sorted({modules[t] for t in test_files if t in modules})
-    if not names:
-        return None
+    return qunit_regex(names) if names else None
+
+
+def qunit_regex(names):
+    """A QUnit /regex/i filter matching any of `names` (module names, or `module: test` full names) literally."""
     return "/(" + "|".join(re.sub(r"([\\^$.|?*+()\[\]{}/])", r"\\\1", n) for n in names) + ")/i"
 
 

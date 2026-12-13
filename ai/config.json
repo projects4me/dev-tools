@@ -30,6 +30,7 @@
   "neverCommit": [
     "tests/.phpunit.result.cache"
   ],
+  "flakyReruns": 2,
   "knownFailures": {
     "gaia": {
       "api": [

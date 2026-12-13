@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import baseline, flaky, results, testmap
+from . import baseline, branchflaky, flaky, results, testmap
 from .common import (STATE_DIR, WORKSPACE, announce_checkout, base_branch, checkout_state_file, config, git,
                      kill_tree, p4m, repo_dir, require_matching_workspace, say)
 
@@ -572,10 +572,53 @@ def flaky_failures(repo, sha, runs, base, slot=None):
     return flaky.confirm(repo, sha, runs, lambda suite: known_failures(repo, suite) | set(base.get(suite, [])), rerun)
 
 
-def failure_label(name, known, flaky_names, sha):
-    """What a FAIL line says after the name: known, flaky on the base (re-run there), or unexpected."""
+WHOLE_RERUN_REPOS = {"hermes", "ares", "deltos", "dev-tools"}   # quick suites the runner can't filter by name
+
+
+def branch_rerun_targets(repo, suite, names):
+    """The run_suite targets that re-run `names` of `suite` on the branch: by name where the runner filters (gaia api,
+    mnemosyne, ember: QUnit matches its filter against `module: test`), the whole suite where it can't but is quick
+    (phpunit, hermes, ares, deltos, dev-tools); None for the rest (lint, whose errors don't flake; gaia acl, client and
+    search), which is not re-run."""
+    if suite == "lint":
+        return None
+    if repo == "prometheus" and suite == "ember":
+        return {"ember": testmap.qunit_regex(names)}
+    if repo in WHOLE_RERUN_REPOS:
+        return {}
+    return recheck_filter(repo, suite, names)
+
+
+def branch_flaky_failures(repo, sha, src, runs, base, slot=None):
+    """{suite: names} of the unexpected failures outside the diff that pass a re-run on the branch, recorded per repo
+    (branchflaky.record)."""
+    diff = branchflaky.diff_of(repo, sha)
+    if diff is None:
+        return {}
+    added, changed = diff
+
+    def rerun(suite, names):
+        targets = branch_rerun_targets(repo, suite, names)
+        return None if targets is None else run_suite(repo, suite, src, targets, slot=slot)
+    found = branchflaky.confirm(runs, lambda suite: known_failures(repo, suite) | set(base.get(suite, [])),
+                                lambda name: not branchflaky.in_diff(name, added, changed), rerun,
+                                branchflaky.reruns())
+    if found:
+        branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False) or ""
+        try:
+            branchflaky.record(repo, found, branch, sha)
+        except Exception as e:                   # bookkeeping only: the re-runs' verdict stands
+            say(f"couldn't record the flaky tests in state/flaky-{repo}.json ({e})")
+    return found
+
+
+def failure_label(name, known, flaky_names, sha, branch_flaky=frozenset()):
+    """What a FAIL line says after the name: known, flaky on the base (re-run there), flaky on the branch (passed a
+    re-run here), or unexpected."""
     if name in flaky_names:
         return f"(known: flaky on base, failed again on a re-run of {sha[:8]})"
+    if name in branch_flaky:
+        return "(flaky: passed on a re-run on the branch; not caused by the diff)"
     return "(known)" if name in known else "<-- unexpected"
 
 
@@ -744,6 +787,14 @@ def cmd_test(args):
         return _run_and_record(args, repo, src, targets, full, suites)
 
 
+def restore_fixture(fixture, committed):
+    """Puts the gaia fixture back as committed (None: not gaia) when a run rewrote it; whether it had to."""
+    if committed is None or fixture.read_bytes() == committed:
+        return False
+    fixture.write_bytes(committed)
+    return True
+
+
 def _run_and_record(args, repo, src, targets, full, suites):
     """Run the suites, classify failures against the baseline, print and record the verdict."""
     started = results.tree_fingerprint(repo)     # the tree the run tests: see results.changed_since
@@ -751,9 +802,7 @@ def _run_and_record(args, repo, src, targets, full, suites):
     committed = fixture.read_bytes() if repo == "gaia" and fixture.exists() else None
     slot = slot_of(args) if repo == "gaia" else None
     runs = [run_suite(repo, s, src, targets, slot=slot) for s in suites]
-    drifted = committed is not None and fixture.read_bytes() != committed
-    if drifted:
-        fixture.write_bytes(committed)           # leave the tree as it was; the harness output is the bug
+    drifted = restore_fixture(fixture, committed)       # the harness output is the bug
 
     sha = git(repo, "merge-base", "HEAD", f"origin/{base_branch(repo)}", check=False) or ""
     # A --filter run on a clean checkout of the base commit (Agamemnon's test-base) is not excused by any baseline: it
@@ -772,14 +821,20 @@ def _run_and_record(args, repo, src, targets, full, suites):
         flaky_names = flaky_failures(repo, sha, runs, base, slot)
         base = baseline.load(repo, sha) if flaky_names else base      # recorded in sha's baseline
 
+    branch_flaky = {}
+    if full and sha and not on_base and not baseline.is_clean_base(repo, sha):     # the base's failures are its own
+        branch_flaky = branch_flaky_failures(repo, sha, src, runs, base, slot)
+        restore_fixture(fixture, committed)      # the re-runs' harness rewrites it too: already reported above
+
     ok, lines = True, []
     for r in runs:
-        known = known_failures(repo, r.suite) | set(base.get(r.suite, []))
+        flaky_here = branch_flaky.get(r.suite, set())
+        known = known_failures(repo, r.suite) | set(base.get(r.suite, [])) | flaky_here
         suite_ok, _ = judge(r, known)
         lines.append(r.summary + ("" if suite_ok or r.summary.startswith("no summary") else
                                   f"  (exit {r.rc}; see {r.log})"))
         for f in r.failures:
-            lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha))
+            lines.append(f"  FAIL {f}  " + failure_label(f, known, flaky_names, sha, flaky_here))
         ok &= suite_ok
     if drifted:
         lines.append(f"FAIL {FIXTURE_DRIFT}")

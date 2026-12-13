@@ -21,6 +21,10 @@ class VerdictTest(unittest.TestCase):
                                                     "Feature: Docs | status: Scenario: a reload",
                                                     "app/a.js:3:1 no-unused-vars", "bare-name"])
 
+    def test_the_branch_flaky_label_is_split_off(self):
+        line = "  FAIL issue-tags-create  (flaky: passed on a re-run on the branch; not caused by the diff)\n"
+        self.assertEqual(verdict.failures(line), ["issue-tags-create"])
+
     def test_failing_keeps_only_requested_names_found_on_fail_lines(self):
         self.assertEqual(verdict.failing(["Scenario: a reload", "bare-name", "passes"], OUTPUT),
                          ["Scenario: a reload", "bare-name"])
