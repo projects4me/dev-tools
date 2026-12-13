@@ -72,6 +72,12 @@ class AttachTest(unittest.TestCase):
             self.assertEqual(seen, [(7, "app-x-390-dark-pair.png", b"png")])
             self.assertIn("app-x-390-dark-pair.png", uishots.pr_section(result))
 
+    def test_scrolled_pairs_get_their_position_in_the_name_and_label(self):
+        pair = dict(PAIR, position="bottom", pair="/s/app-x/390-dark-bottom-pair.png")
+        self.assertEqual(uishots.file_name(pair), "app-x-390-dark-bottom-pair.png")
+        self.assertEqual(uishots.label(pair), "/app/x 390px dark, scrolled to the bottom")
+        self.assertEqual(uishots.label(PAIR), "/app/x 390px dark")
+
     def test_attached_names_are_skipped_and_reported_one_by_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             pairs = []

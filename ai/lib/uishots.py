@@ -77,13 +77,15 @@ def gate(repo, base_ref, reason=None):
 
 
 def label(pair):
-    return f"{pair['route']} {pair['width']}px {pair['theme']}"
+    where = f", scrolled to the {pair['position']}" if pair.get("position") else ""
+    return f"{pair['route']} {pair['width']}px {pair['theme']}{where}"
 
 
 def file_name(pair):
-    """A unique attachment name: every route has the same '<width>-<theme>-pair.png' under its own folder."""
-    route = Path(pair["pair"]).parent.name
-    return f"{route}-{pair['width']}-{pair['theme']}-pair.png"
+    """A unique attachment name: every route has the same pair file names ('<width>-<theme>[-<position>]-pair.png')
+    under its own folder, so the folder goes in front."""
+    path = Path(pair["pair"])
+    return f"{path.parent.name}-{path.name}"
 
 
 def pr_section(result):

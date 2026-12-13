@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import apitester, cdp, lookserve, results, screen, uishots
+from . import apitester, cdp, lookscroll, lookserve, results, screen, uishots
 from .common import (AiError, STATE_DIR, devstack_locked, git, p4m, repo_dir, run, run_workspace, say,
                      state_locked)
 
@@ -50,8 +50,9 @@ def out_dir():
     return STATE_DIR / "look" / (root.name if root else "workspace")
 
 
-def shots(routes, base):
-    """[{route, width, height, theme, before, after, pair}] with the PNG paths under `base`."""
+def shots(routes, base, positions=()):
+    """[{route, width, height, theme, position, before, after, pair}] with the PNG paths under `base`: one per
+    scroll position when `positions` are given (position in the file name), else one unscrolled (position None)."""
     slugs, found = {}, []
     for route in routes:
         name = slug(route)
@@ -59,10 +60,20 @@ def shots(routes, base):
         folder = Path(base) / (name if slugs[name] == 1 else f"{name}-{slugs[name]}")
         for width, height in SIZES:
             for theme in THEMES:
-                stem = f"{width}-{theme}"
-                found.append({"route": route, "width": width, "height": height, "theme": theme,
-                              **{side: folder / f"{stem}-{side}.png" for side in (*SIDES, "pair")}})
+                for position in positions or (None,):
+                    stem = f"{width}-{theme}" + (f"-{position}" if position else "")
+                    found.append({"route": route, "width": width, "height": height, "theme": theme,
+                                  "position": position,
+                                  **{side: folder / f"{stem}-{side}.png" for side in (*SIDES, "pair")}})
     return found
+
+
+def page_loads(found):
+    """The shots grouped by page load: every position of a route, width and theme is shot from one load."""
+    groups = {}
+    for shot in found:
+        groups.setdefault((shot["route"], shot["width"], shot["theme"]), []).append(shot)
+    return list(groups.values())
 
 
 def session(grant, now=None):
@@ -95,8 +106,9 @@ def sign_in(dist):
 def pair_page(shot, labels):
     """HTML that puts the before and after shots side by side, each under its caption."""
     width, height = shot["width"], shot["height"]
+    where = f", scrolled to the {shot['position']}" if shot.get("position") else ""
     halves = "".join(
-        f'<figure><figcaption>{html.escape(labels[side])}</figcaption>'
+        f'<figure><figcaption>{html.escape(labels[side] + where)}</figcaption>'
         f'<img src="{shot[side].resolve().as_uri()}" width="{width}" height="{height}"></figure>'
         for side in SIDES)
     return ("<!doctype html><meta charset=\"utf-8\"><style>"
@@ -147,13 +159,15 @@ def build_dev(dist):
 
 # --- shots -----------------------------------------------------------------------------------------------------
 
-def shoot_route(browser_mod, browser, url, png, width, height, timezone=None):
-    """One shot of an app route, once the page has settled. Returns False when it was still loading."""
-    png.parent.mkdir(parents=True, exist_ok=True)
-    png.unlink(missing_ok=True)
+def shoot_route(browser_mod, browser, url, steps, width, height, timezone=None):
+    """Shots of one load of an app route, each once the page has settled: `steps` is [(png, script or None)], the
+    script run before its shot. Returns [(settled, script value)] per step (cdp.shoot_steps)."""
+    for png, _ in steps:
+        png.parent.mkdir(parents=True, exist_ok=True)
+        png.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="ai-look-", ignore_cleanup_errors=True) as work:
-        return cdp.shoot(browser_mod, browser, url, png, width, height, work, extra=("--ignore-certificate-errors",),
-                         timezone=timezone)
+        return cdp.shoot_steps(browser_mod, browser, url, steps, width, height, work,
+                               extra=("--ignore-certificate-errors",), timezone=timezone)
 
 
 def join_pair(browser_mod, browser, shot, labels):
@@ -167,23 +181,63 @@ def join_pair(browser_mod, browser, shot, labels):
         page.unlink(missing_ok=True)
 
 
-def take(found, bases, labels, browser_mod, browser, timezone=None):
+def take(found, bases, labels, browser_mod, browser, timezone=None, container=None):
     """Shoot every route on both sides, then join each pair. `bases[(side, theme)]` is the server's URL; the
-    browser runs in `timezone` when given. Returns the shots that were still loading when their time ran out."""
-    def side_shot(job):
-        shot, side = job
-        url = bases[(side, shot["theme"])] + shot["route"]
-        return None if shoot_route(browser_mod, browser, url, shot[side], shot["width"], shot["height"],
-                                   timezone) else shot[side]
+    browser runs in `timezone` when given; scrolled shots scroll `container` (a CSS selector) or the one
+    lookscroll picks. Returns (the shots that were still loading when their time ran out, the containers
+    scrolled as [{route, width, side, container}])."""
+    def side_load(job):
+        group, side = job
+        first = group[0]
+        url = bases[(side, first["theme"])] + first["route"]
+        steps = [(shot[side], lookscroll.script(shot["position"], container) if shot["position"] else None)
+                 for shot in group]
+        results = shoot_route(browser_mod, browser, url, steps, first["width"], first["height"], timezone)
+        slow = [shot[side] for shot, (done, _) in zip(group, results) if not done]
+        scrolled = [{"route": first["route"], "width": first["width"], "side": side,
+                     **lookscroll.check(value, container)} for _, value in results if value]
+        return slow, scrolled
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        slow = [png for png in pool.map(side_shot, [(shot, side) for shot in found for side in SIDES]) if png]
+        jobs = [pool.submit(side_load, (group, side)) for group in page_loads(found) for side in SIDES]
+        try:
+            done = [job.result() for job in jobs]
+        except AiError:
+            pool.shutdown(wait=False, cancel_futures=True)      # don't load every other page first
+            raise
         list(pool.map(lambda shot: join_pair(browser_mod, browser, shot, labels), found))
-    return slow
+    return [png for slow, _ in done for png in slow], [entry for _, scrolled in done for entry in scrolled]
+
+
+def containers_report(scrolled):
+    """Lines for the output: per route and side the element(s) scrolled and at which widths, e.g.
+    '/app/x after: div.feed (390px); document (768, 1280px)', then a WARNING per route, side and width where the
+    container doesn't scroll (its shots are all alike) or the --scroll-container selector matched nothing."""
+    lines, warnings, by_route = [], [], {}
+    for entry in scrolled:
+        widths = by_route.setdefault((entry["route"], entry["side"]), {}).setdefault(entry["container"], [])
+        if entry["width"] not in widths:
+            widths.append(entry["width"])
+        where = f"{entry['route']} {entry['width']}px {entry['side']}"
+        if entry.get("fallback"):
+            warning = f"WARNING: --scroll-container matched nothing on {where}; scrolled {entry['container']} instead"
+        elif not entry.get("scrollable", True):
+            warning = f"WARNING: {entry['container']} does not scroll on {where}: its positions look the same"
+        else:
+            continue
+        if warning not in warnings:
+            warnings.append(warning)
+    for (route, side), found in by_route.items():
+        parts = [f"{name} ({', '.join(str(w) for w in widths)}px)" for name, widths in found.items()]
+        lines.append(f"{route} {side}: {'; '.join(parts)}")
+    return lines + warnings
 
 
 def cmd_look(args):
     routes = parse_routes(args.routes)
+    positions = lookscroll.parse_positions(args.scroll)
+    if args.scroll_container and not positions:
+        raise AiError("--scroll-container needs --scroll (e.g. --scroll top,middle,bottom)")
     browser_mod, config = screen.talos_module("ideas.browser"), screen.talos_module("config")
     try:
         cfg = config.settings()
@@ -206,27 +260,34 @@ def cmd_look(args):
         say("building origin/dev")
         dev_sha = build_dev(dists["before"])
         labels = {"before": f"before: origin/dev {dev_sha}", "after": f"after: {branch}"}
-        found = shots(routes, base)
+        found = shots(routes, base, positions)
         signed = {side: (None, None) if args.signed_out else sign_in(dists[side]) for side in SIDES}
         sessions = {side: signed[side][0] for side in SIDES}
         timezone = signed["after"][1]
         say(f"taking {len(found) * 2} shots ({len(routes)} route(s) x {len(SIZES)} widths x {len(THEMES)} themes x "
-            f"before/after){', signed out' if args.signed_out else ''}")
+            + (f"{len(positions)} scroll positions x " if positions else "")
+            + f"before/after){', signed out' if args.signed_out else ''}")
         with devstack_locked(), ExitStack() as servers:
             bases = {(side, theme): servers.enter_context(lookserve.serving(dists[side], sessions[side], theme))
                      for side in SIDES for theme in THEMES}
             try:
-                slow = take(found, bases, labels, browser_mod, browser, timezone)
+                slow, scrolled = take(found, bases, labels, browser_mod, browser, timezone, args.scroll_container)
             except (cdp.CdpError, config.TalosError) as e:
                 raise AiError(f"headless Chrome failed: {e}")
     finally:
         shutil.rmtree(base / "build", ignore_errors=True)
     for png in slow:
         say(f"WARNING: still loading after {cdp.SETTLE_LIMIT}s, shot as it was: {png}")
+    if scrolled:
+        say("scrolled (check it is the element the change is about; --scroll-container picks another):")
+        for line in containers_report(scrolled):
+            say(f"  {line}")
     say("side by side (before | after); open them with Read:")
     for shot in found:
-        say(f"  {shot['route']}  {shot['width']}px {shot['theme']}: {shot['pair']}")
-    say(f"single shots: {base / '<route>' / '<width>-<theme>-before.png'} and -after.png")
+        where = f" {shot['position']}" if shot["position"] else ""
+        say(f"  {shot['route']}  {shot['width']}px {shot['theme']}{where}: {shot['pair']}")
+    stem = "<width>-<theme>-<position>" if positions else "<width>-<theme>"
+    say(f"single shots: {base / '<route>' / (stem + '-before.png')} and -after.png")
     if results.tree_fingerprint("prometheus") != fingerprint:
         say("WARNING: the tree changed while the shots were taken; `ai ship` won't accept them: run `ai look` again")
         return 0
@@ -234,5 +295,6 @@ def cmd_look(args):
         say("WARNING: some shots were still loading, so `ai ship` won't take this run as evidence: run `ai look` again")
         return 0
     uishots.record(fingerprint, [{"route": s["route"], "width": s["width"], "theme": s["theme"],
+                                  **({"position": s["position"]} if s["position"] else {}),
                                   "pair": str(s["pair"])} for s in found])
     return 0
