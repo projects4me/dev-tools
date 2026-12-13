@@ -18,7 +18,7 @@ https://app.<P4M_DOMAIN>, https://api.<P4M_DOMAIN>, https://hermes.<P4M_DOMAIN>,
     p4m logs <svc> [-f]   container logs
     p4m shell <svc>       interactive shell inside a container
     p4m db ...            migrate | prepare-test | reset | psql | dump
-    p4m test ...          api | phpunit | hermes
+    p4m test ...          api | phpunit | diagnostics | hermes
     p4m repos ...         status | sync | fix-eol
     p4m clio setup        Ares' Gaia client, the Clio agent and AI on for a project
     p4m open [svc]        open service URLs in the browser
@@ -2069,6 +2069,11 @@ def _run_api(args, src: Path, slot: int | None, box: testenv.GaiaTestContainer) 
         if args.prepare:
             prepare_checkout_test_db(src)  # raises on failure: never test a half-seeded DB
         _sync_gaia(box, locked=True)       # (an api run holds the lock) after prepare: it writes the fixtures into the checkout
+    if args.prepare:                       # a prepared run starts the PHP diagnostics logs empty too
+        try:
+            box.clear_diagnostics()
+        except testenv.TestEnvError as e:
+            raise P4MError(f"could not empty the PHP diagnostics logs in {name}: {e}")
     if args.regenerate_backend:            # backend.json is generated from the metadata and routes
         gen = run(["docker", "exec", "-w", "/var/www/html", name, "php",
                    "tools/api-tester/bin/generate-backend-apis.php"], check=False, capture=True)
@@ -2116,6 +2121,13 @@ def _run_phpunit(args, slot: int | None, box: testenv.GaiaTestContainer) -> int:
     _sync_gaia(box, locked=bool(slot))
     return run(phpunit_command(box.name, testslots.db_name(slot), args.path, args.exclude_group),
                check=False).returncode
+
+
+def _run_diagnostics(slot: int | None, box: testenv.GaiaTestContainer) -> int:
+    """Gaia CI's PHP diagnostics gate in `box`, on the logs the api and phpunit runs wrote there since the last
+    prepared api run (which empties them)."""
+    _sync_gaia(box, locked=bool(slot))
+    return run(box.diagnostics_command(), check=False).returncode
 
 
 def _merge_with_dev(src):
@@ -2203,7 +2215,7 @@ def cmd_test(args) -> int | None:
         return
     if t == "prepare":
         return cmd_test_prepare(args)
-    if t in ("api", "phpunit"):
+    if t in ("api", "phpunit", "diagnostics"):
         src = _test_checkout(args, "gaia")
         slot = _slot_arg(args)
         fix_eol_in(src, src.name)                 # CRLF scripts break bash in the container
@@ -2212,7 +2224,12 @@ def cmd_test(args) -> int | None:
             if locked:                            # before the box: a slot's container is emptied for a new checkout
                 held.enter_context(test_db_lock(slot))   # the run owns its database (and slot) until it ends
             box = _gaia_test_box(src, slot, held, locked=locked)
-            rc = _run_api(args, src, slot, box) if t == "api" else _run_phpunit(args, slot, box)
+            if t == "api":
+                rc = _run_api(args, src, slot, box)
+            elif t == "phpunit":
+                rc = _run_phpunit(args, slot, box)
+            else:
+                rc = _run_diagnostics(slot, box)
         if t == "api":
             ok(f"reports in {src / 'output'}") if rc == 0 else err(f"api tests failed - reports in {src / 'output'}")
         sys.exit(rc)
@@ -2751,12 +2768,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="regenerate api-tester backend.json from the metadata and routes first")
     t.add_argument("--prepare", action="store_true",
                    help="seed pr4m_test from --src first (under the same lock); with --slot, reset the slot's "
-                        "database from the template")
+                        "database from the template; either way empty the PHP diagnostics logs")
     t.add_argument("--slot", type=int, metavar="K", help=slot_help)
     t = tsub.add_parser("phpunit", help="gaia phpunit (the whole tests/phpunit.xml suite unless a path is given)")
     t.add_argument("path", nargs="?")
     t.add_argument("--exclude-group", action="append", metavar="GROUP",
                    help="skip tests in this PHPUnit group (repeatable), e.g. quarantine as CI does")
+    t.add_argument("--src", help=src_help)
+    t.add_argument("--slot", type=int, metavar="K", help=slot_help)
+    t = tsub.add_parser("diagnostics", help="gaia CI's PHP diagnostics gate (php -l, then the deprecations report "
+                                            "over the logs the api and phpunit runs wrote; fails on Gaia code)")
     t.add_argument("--src", help=src_help)
     t.add_argument("--slot", type=int, metavar="K", help=slot_help)
     t = tsub.add_parser("ember", help="prometheus ember tests (source copied in, incremental test build)")

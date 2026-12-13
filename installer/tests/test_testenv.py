@@ -738,27 +738,35 @@ class GaiaContainerTest(unittest.TestCase):
         self.assertIn("DB_NAME=pr4m_test", env)
 
     def test_running_container_from_the_current_image_is_reused(self):
-        own = {"Image": "sha256:abc", "State": {"Running": True}}
+        own = {"Image": "sha256:abc", "State": {"Running": True}, "Args": self.box.startup_args(self.SHARED)}
         old = testenv.inspect
         testenv.inspect = lambda name: self.SHARED if name == "gaia-test" else own
+        self.box._create = lambda shared: None
         try:
             with FakeDocker() as docker:
                 self.assertFalse(self.box.ensure())
             self.assertEqual(docker.calls, [])
-            own["Image"] = "sha256:new"                        # gaia-test was rebuilt: start over
-            self.box._create = lambda shared: None
-            with FakeDocker() as docker:
-                self.assertTrue(self.box.ensure())
-            self.assertEqual(docker.calls[0][0], ("rm", "-f", self.box.name))
+            for key, value in (("Image", "sha256:new"),        # gaia-test was rebuilt: start over
+                               ("Args", ["-c", "printf 'zend_extension=opcache\\n' > x && exec \"$@\""])):
+                with self.subTest(changed=key):                # or an older p4m started it (another test ini)
+                    with FakeDocker() as docker, mock.patch.dict(own, {key: value}):
+                        self.assertTrue(self.box.ensure())
+                    self.assertEqual(docker.calls[0][0], ("rm", "-f", self.box.name))
         finally:
             testenv.inspect = old
 
-    def test_emptied_tree_gets_writable_runtime_folders(self):
+    def test_opcache_is_loaded_only_where_php_does_not_build_it_in(self):
+        script = self.box.run_args(self.SHARED)[2][1]
+        self.assertIn("php -n -m | grep -qx 'Zend OPcache' || echo zend_extension=opcache", script)
+        self.assertNotIn("printf 'zend_extension", script)
+
+    def test_emptied_tree_gets_writable_runtime_folders_and_empty_diagnostics_logs(self):
         with FakeDocker() as docker:
             self.box.empty()
-        self.assertIn("chmod 777", docker.calls[-1][0][-1])
-        self.assertIn("a+rwX", docker.calls[-1][0][-1])
-        self.assertIn("output", docker.calls[-1][0][-1])
+        scripts = [args[-1] for args, _ in docker.calls]
+        self.assertTrue(any("chmod 777" in c and "a+rwX" in c for c in scripts))
+        self.assertTrue(any("install -m 666 /dev/null logs/php-diagnostics.log" in c for c in scripts))
+        self.assertTrue(any("output" in args[-1] for args, _ in docker.calls))
 
     TOP = ("PID                 COMMAND\n"
            "4100                apache2 -DFOREGROUND\n"
@@ -826,9 +834,9 @@ class GaiaSlotContainerTest(unittest.TestCase):
         self.assertIn("XDEBUG_MODE=off", env)
 
     def test_another_checkout_empties_the_slot_first(self):
-        own = {"Image": "sha256:abc", "State": {"Running": True}}
-        testenv.inspect = lambda name: GaiaContainerTest.SHARED if name == "gaia-test" else own
         a, b = self._box("a"), self._box("b")
+        own = {"Image": "sha256:abc", "State": {"Running": True}, "Args": a.startup_args(GaiaContainerTest.SHARED)}
+        testenv.inspect = lambda name: GaiaContainerTest.SHARED if name == "gaia-test" else own
         with FakeDocker():
             self.assertTrue(a.ensure())                  # nothing recorded yet: start from an empty tree
         a.manifest_file.parent.mkdir(parents=True, exist_ok=True)
@@ -851,6 +859,7 @@ class GaiaSlotContainerTest(unittest.TestCase):
             {"Type": "bind", "Source": str(gone), "Destination": "/b.ini"}]}
         testenv.inspect = lambda name: GaiaContainerTest.SHARED if name == "gaia-test" else own
         box = self._box("a")
+        own["Args"] = box.startup_args(GaiaContainerTest.SHARED)
         box._create = lambda shared: None
         self.assertEqual(testenv.missing_binds(own), [str(gone)])
         with FakeDocker() as docker:
@@ -1347,6 +1356,34 @@ class TrackedFilesTest(unittest.TestCase):
             (Path(d) / "docs" / "a.md").unlink()
             files = testenv._tracked_files(d, testenv.SYNC_EXCLUDE, testenv.SYNC_TRACKED_ONLY)
             self.assertEqual(files, ["docs/a.md"])
+
+
+class DiagnosticsGateTest(unittest.TestCase):
+    """Gaia CI's PHP diagnostics gate in a gaia test container (`p4m test diagnostics`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.box = testenv.GaiaTestContainer(Path(self.tmp.name), Path(self.tmp.name) / "state", slot=2)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_clear_recreates_both_logs_empty_and_writable_by_apache_and_phpunit(self):
+        with FakeDocker() as docker:
+            self.box.clear_diagnostics()
+        (args, _), = docker.calls
+        self.assertEqual(args[:5], ("exec", "-w", "/var/www/html", "p4m-test-gaia-slot2", "sh"))
+        for log in testenv.DIAGNOSTICS_LOGS:
+            self.assertIn(f"rm -f {log} && install -m 666 /dev/null {log}", args[-1])
+
+    def test_the_gate_lints_then_reports_on_the_three_logs_failing_on_gaia_code(self):
+        cmd = self.box.diagnostics_command()
+        self.assertEqual(cmd[:5], ["docker", "exec", "-w", "/var/www/html", "p4m-test-gaia-slot2"])
+        script = cmd[-1]
+        self.assertLess(script.index("lint-php.sh logs/php-lint.log"), script.index("deprecations-report.php"))
+        self.assertNotIn("touch", script)          # a log no step wrote fails the report ("Cannot read")
+        self.assertTrue(script.endswith("--fail-on-gaia logs/php-diagnostics-phpunit.log logs/php-diagnostics.log "
+                                        "logs/php-lint.log"))
 
 
 if __name__ == "__main__":
