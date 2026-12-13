@@ -74,6 +74,10 @@ Shipping re-reads the whole conversation on every call, so it runs in a new, sma
   diff (fixing findings), then the one full suite, `ai design-review <repo>` on the final tree and `/ship-issue` with `ai ship --defer-handoff`, and ends with `pr_opened` and the PR number in `pr` (or
   `needs_input`, `blocked`, `escalate` as usual). A session started with "Ship Projects4Me issue" is that ship
   session: ship, never answer `ready_to_ship`.
+- Before building a UI issue, list its attachments (`gaia_get_issue` shows them) and open every PNG or JPEG with
+  `gaia_get_file`: it returns the image so you can see it. Compare your result against them, and say in the hand-off
+  (`handoff` or the PR description) which attachments you opened and used. If one can't be opened, say so; don't
+  guess at its content.
 - A Prometheus change to `.hbs` or `.scss` files needs screenshots: before shipping, run `dev-tools/ai/ai look prometheus <route>...`
   on the affected routes (on the final tree), open the pairs and compare them with the issue's expected result. `ai ship` refuses
   without shots for the current tree; if no route shows the change, put the reason in ship.json `noScreenshots`.

@@ -141,7 +141,11 @@ before drawing anything:
    markup, classes, icons or colours: build each part from the design system's page patterns and components.
 2. **Conflicts.** Where the idea's text and the prototype disagree (a menu, a page, a field), don't pick one: list
    each difference in your reply and ask which one holds. Draw the parts they agree on.
-3. **Reference first.** For each screen, name the closest existing screen in `prometheus/docs/ui/screens/` and
+3. **Look at the existing screens.** Before proposing a screen, take shots of the closest existing screens as they
+   are on dev: `dev-tools/ai/ai look prometheus <route>...` (the `before` shots and `-pair.png` paths it prints; open
+   them with Read), and design from those for how a screen looks now (the docs in step 4 name the template to copy, the shots show the current look). If `ai look` fails (no stack, no worktree), say so and design from the docs' PNGs. Open any PNG or JPEG attached to
+   the idea or issue with `gaia_get_file`. Say in your reply which shots and attachments you used.
+4. **Reference first.** For each screen, name the closest existing screen in `prometheus/docs/ui/screens/` and
    the template it comes from (`prometheus/app/templates/`, `app/components/`). Copy that template's markup
    as-is and change only what the idea changes; don't lay out a page from scratch. Say in your reply which
    reference each screen starts from (e.g. "Workspaces list: from `list-projects.png`, `templates/app/projects/index.hbs`").
