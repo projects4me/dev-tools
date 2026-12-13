@@ -9,6 +9,9 @@ Nestor ends a reply with one fenced block
       "estimateHours": 6}, ...]}
     ```
 
+`decisions` (optional when reading, so plans from before it still load; the role prompt requires it) lists at most
+8 texts of 300 characters: what the plan assumes was agreed, and the main option it turned down and why.
+
 `estimatedFiles` is required: the hand-written files (tests included) the issue creates or changes, 1 to 15.
 `sizeReason` (text) is required above 10: why the issue can't be split.
 `estimateHours` is required: the engineer's time from start to an opened PR, 0.5 to 40 in steps of 0.5; it
@@ -38,6 +41,8 @@ EXISTING = re.compile(r"^[a-z]+-\d+$")      # an issue that already exists, e.g.
 DEFAULT_MILESTONE = "Claude-v1"
 TARGET_FILES = 10       # more than this needs a sizeReason
 MAX_FILES = 15          # more than this must be split
+MAX_DECISIONS = 8       # plan.decisions: items,
+DECISION_CHARS = 300    # each at most this long
 MAX_HOURS = 40          # one working week; more must be split
 
 
@@ -72,6 +77,16 @@ def parse(raw, projects, milestones=None, screen_keys=()):
     summary = plan.get("summary")
     if not isinstance(summary, str) or not summary.strip():
         errors.append("summary: required text")
+    decisions = plan.get("decisions")
+    if decisions is None:                       # plans made before decisions existed have none
+        decisions = []
+    if not isinstance(decisions, list) or not all(isinstance(d, str) and d.strip() for d in decisions):
+        errors.append("decisions: a list of non-empty texts")
+        decisions = []
+    elif len(decisions) > MAX_DECISIONS:
+        errors.append(f"decisions: at most {MAX_DECISIONS} items")
+    elif any(len(d) > DECISION_CHARS for d in decisions):
+        errors.append(f"decisions: each at most {DECISION_CHARS} characters")
     issues = plan.get("issues")
     if not isinstance(issues, list) or not issues:
         errors.append("issues: required, a non-empty list")
@@ -178,7 +193,7 @@ def parse(raw, projects, milestones=None, screen_keys=()):
             errors.append(str(e))
     if errors:
         raise ValueError("; ".join(errors))
-    return {"summary": summary.strip(), "issues": out}
+    return {"summary": summary.strip(), "decisions": [" ".join(d.split()) for d in decisions], "issues": out}
 
 
 def ordered(issues):
