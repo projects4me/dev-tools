@@ -99,3 +99,14 @@ def incremental_cost(reported, previous_session_total, resumed):
     if resumed and previous_session_total and reported >= previous_session_total:
         return round(reported - previous_session_total, 6)
     return round(reported, 6)
+
+
+def peak_context(session_id):
+    """The context size (tokens) the latest finished run of the Claude session peaked at; None when unknown."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT peak_context_tokens FROM runs WHERE session_id = ? AND ended_at IS NOT NULL "
+                           "ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()

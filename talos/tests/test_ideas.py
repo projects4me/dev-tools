@@ -7,19 +7,20 @@ import re
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import db  # noqa: E402
+from lib import agent_spec, db  # noqa: E402
 from lib.ideas import memory as agent_memory  # noqa: E402
 from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
 from lib.config import TalosError  # noqa: E402
 from lib.tracker import LinkRefused  # noqa: E402
 from lib.ideas.approval import Approval  # noqa: E402
 from lib.ideas.images import Images  # noqa: E402
-from lib.ideas.context import HISTORY, history_since, plan_line  # noqa: E402
+from lib.ideas.context import HISTORY, fresh_context, history_since, plan_line  # noqa: E402
 from lib.ideas.conversation import Conversation  # noqa: E402
 from lib.ideas.css import MAX_CSS, clean_css  # noqa: E402
 from lib.ideas.sanitize import SCREEN, clean_html, clean_screen  # noqa: E402
@@ -1187,6 +1188,10 @@ class MemoryBlockTest(FlowFixture):
         self.tool = FakeMemoryTool(version=3)
         self.conv.memory = agent_memory.MemoryStore(self.tool, "u-1", "nestor")
 
+    def writes(self):
+        """The calls that change Gaia (reads of the state and the lessons aside)."""
+        return [c for c in self.tool.calls if c[0] not in ("get_agent_state", "list_agent_lessons")]
+
     def written(self, name):
         return [a for n, a in self.tool.calls if n == name]
 
@@ -1219,17 +1224,17 @@ class MemoryBlockTest(FlowFixture):
     def test_a_second_failure_posts_the_reply_and_keeps_the_state(self):
         self.turn("go", "Answer\n" + memory_block(state={"status": ""}), memory_block(state={"open": 1}))
         self.assertEqual(self.replies()[-1]["body"], "Answer")
-        self.assertEqual(self.tool.calls, [])
+        self.assertEqual(self.writes(), [])
 
     def test_a_reply_without_a_block_writes_nothing(self):
         self.turn("go", "Answer")
-        self.assertEqual((len(self.launcher.calls), self.tool.calls), (1, []))
+        self.assertEqual((len(self.launcher.calls), self.writes()), (1, []))
 
     def test_memory_off_still_strips_the_block(self):
         self.conv.memory = None
         self.turn("go", "Answer\n" + memory_block())
         self.assertEqual(self.replies()[-1]["body"], "Answer")
-        self.assertEqual(self.tool.calls, [])
+        self.assertEqual(self.writes(), [])
 
     def test_limits(self):
         bad = dict(STATE, decisions=["x"] * 16, rejected=[{"option": "a"}], status="s" * 501)
@@ -1244,6 +1249,95 @@ class MemoryBlockTest(FlowFixture):
         self.turn("go", "Answer\n" + memory_block(lessons=[lesson]))
         self.assertEqual(self.replies()[-1]["body"], "Answer")
         self.assertEqual(len(self.written("add_agent_lesson")), 1)
+
+
+class FreshSessionTest(FlowFixture):
+    """Contract sections 4 and 6: what a fresh session is given, and when a session is not resumed."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        def tool(name, args):
+            self.calls.append(name)
+            if name == "get_agent_state":
+                return {"exists": True, "version": 1, "state": STATE}
+            if name == "list_agent_lessons":
+                return {"lessons": [{"text": "One issue per problem."}, {"text": "x" * 11990}, {"text": "late"}]}
+            return {}
+        self.conv.memory = agent_memory.MemoryStore(tool, "u-1", "nestor")
+
+    def test_a_fresh_session_gets_the_lessons_and_the_working_state(self):
+        self.turn("first", "one")
+        state.update("nestor", 7, session_id="")
+        self.turn("second", "two")
+        prompt = self.launcher.calls[-1][0]
+        self.assertIn("Status: Plan agreed.", prompt)
+        self.assertIn("Decision: Weekly only.", prompt)
+        self.assertIn("Rejected: Cron (no cron)", prompt)
+        self.assertIn("Open: Which day?", prompt)
+        self.assertLess(prompt.index("Status: Plan agreed."), prompt.index("Engineer: first"))
+
+    def test_lessons_go_in_the_system_prompt_within_the_limit(self):
+        text = self.conv.system_prompt()
+        self.assertIn("- One issue per problem.", text)
+        self.assertNotIn("x" * 11990, text)                                      # past 12,000 characters
+        self.assertIn("- late", text)                                            # a shorter one is not dropped with it
+        self.assertLessEqual(len(self.conv.memory.lessons()), agent_memory.LESSONS_CHARS)
+
+    def test_the_latest_proposed_plan_is_listed_after_the_created_ones(self):
+        plans = [{"id": "a", "version": 1, "status": "created", "body": {"summary": "Old"}, "issues": []},
+                 {"id": "b", "version": 2, "status": "proposed",
+                  "body": {"summary": "New", "issues": [{"key": "k", "subject": "Do it"}]}, "issues": []}]
+        text = fresh_context([], plans, lambda b: b, None)
+        self.assertIn("- Plan v2: New Issues: Do it", text)
+        self.assertLess(text.index("Plan v1"), text.index("Plan v2"))
+        old = [dict(plans[1], version=0)]
+        self.assertNotIn("not yet created", fresh_context([], plans[:1] + old, lambda b: b, None))
+
+    def test_a_resumed_session_does_not_reread_the_lessons(self):
+        self.assertNotIn("One issue per problem.", self.conv.system_prompt(fresh=False))
+
+    def test_a_malformed_end_time_does_not_block_the_resume(self):
+        self.turn("first", "one")
+        state.update("nestor", 7, last_ended_at="garbage")
+        self.turn("second", "two")
+        self.assertTrue(self.launcher.calls[-1][1])
+
+    def test_a_session_idle_too_long_is_not_resumed(self):
+        self.turn("first", "one")
+        state.update("nestor", 7, last_ended_at=(datetime.now().astimezone() - timedelta(minutes=56)).isoformat())
+        self.turn("second", "two")
+        prompt, session = self.launcher.calls[-1]
+        self.assertFalse(session)
+        self.assertIn("This is a fresh session", prompt)
+
+    def test_a_recent_session_is_resumed(self):
+        self.turn("first", "one")
+        state.update("nestor", 7, last_ended_at=(datetime.now().astimezone() - timedelta(minutes=10)).isoformat())
+        self.turn("second", "two")
+        self.assertEqual(self.launcher.calls[-1], ("second", "sess-1"))
+
+    def test_a_session_that_peaked_too_high_is_not_resumed(self):
+        self.turn("first", "one")
+        with mock.patch("lib.runs.peak_context", return_value=150001):
+            self.turn("second", "two")
+        self.assertFalse(self.launcher.calls[-1][1])
+
+    def test_settings_change_the_triggers(self):
+        self.conv.agent.session = agent_spec.session_settings({"idleMinutes": 5, "resetOnCreatedPlan": False})
+        self.turn("first", "one")
+        state.update("nestor", 7, last_ended_at=(datetime.now().astimezone() - timedelta(minutes=6)).isoformat())
+        self.turn("second", "two")
+        self.assertFalse(self.launcher.calls[-1][1])
+        self.turn("third", "three")
+        self.conv.close_session(7)
+        self.assertTrue(state.get("nestor", 7)["session_id"])                    # resetOnCreatedPlan: false
+
+    def test_session_settings_defaults_and_bad_values(self):
+        self.assertEqual(agent_spec.session_settings(None), agent_spec.SESSION_DEFAULTS)
+        got = agent_spec.session_settings({"idleMinutes": "9", "maxContextTokens": -1, "resetOnCreatedPlan": 0})
+        self.assertEqual(got, agent_spec.SESSION_DEFAULTS)
 
 
 if __name__ == "__main__":

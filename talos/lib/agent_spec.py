@@ -42,7 +42,25 @@ def settings_from(spec, fallback):
         "max_turns": _limit(config, "maxTurns", fallback["max_turns"]),
         "max_iterations": _limit(config, "maxRunsPerIssue", fallback["max_iterations"]),
         "permission_mode": mode,
+        "session": session_settings(model_config.get("session")),
     }
+
+
+SESSION_DEFAULTS = {"idleMinutes": 55, "maxContextTokens": 150000, "resetOnCreatedPlan": True}
+
+
+def session_settings(raw):
+    """modelConfig.session over the contract's defaults (agent-memory contract section 6); a missing, wrongly typed
+    or non-positive value keeps the default."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(SESSION_DEFAULTS)
+    for key in ("idleMinutes", "maxContextTokens"):
+        value = raw.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            out[key] = value
+    if isinstance(raw.get("resetOnCreatedPlan"), bool):
+        out["resetOnCreatedPlan"] = raw["resetOnCreatedPlan"]
+    return out
 
 
 def _limit(config, key, fallback):

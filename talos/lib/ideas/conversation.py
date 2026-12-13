@@ -41,9 +41,11 @@ class Conversation:
         name = next((n for n, i in self.project_ids().items() if str(i) == str(pid)), None)
         return f"- This idea belongs to {name} (short code {codes[name]}).\n" if name in codes else ""
 
-    def system_prompt(self, idea=None):
+    def system_prompt(self, idea=None, fresh=True):
         projects = "\n".join(f"- {name} (short code {code})" for name, code in self.project_codes().items())
-        return (f"{self.agent.role_prompt}\n\n## This session\n- Today is {date.today().isoformat()}. You work for "
+        lessons = self.memory.lessons() if self.memory and fresh else ""   # a fresh session's input only (contract §4)
+        lessons = f"## Lessons you have learned (follow them)\n{lessons}\n\n" if lessons else ""
+        return (f"{self.agent.role_prompt}\n\n{lessons}## This session\n- Today is {date.today().isoformat()}. You work for "
                 f"{self.agent.reviewer_name}; they approve your plans, and the issues are created assigned to them.\n"
                 f"{self.home_line(idea)}- Projects you can plan issues in:\n{projects}\n"
                 f"- Your knowledge map: {self.map_path.as_posix()}")
@@ -62,9 +64,10 @@ class Conversation:
         new = policy.unanswered(messages, st.get("answered_upto"))
         if not new:
             return False
-        prompt = self._prompt(idea, messages, new, st, data.get("plans") or [])
+        resume = self._resumable(idea, st)
+        prompt = self._prompt(idea, messages, new, st, data.get("plans") or [], resume)
         self.kb.ensure_fresh(lambda text: self.progress.publish(idea, {"phase": "step", "text": text}))
-        answered = self._converse(idea, prompt, st.get("session_id"), st.get("session_cost_usd") or 0, on_run)
+        answered = self._converse(idea, prompt, resume, (st.get("session_cost_usd") or 0) if resume else 0, on_run)
         state.update(self.agent.name, idea_id, answered_upto=new[-1]["id"],
                      **({"note": ""} if answered and st.get("note") else {}))
         return True
@@ -72,15 +75,43 @@ class Conversation:
     def close_session(self, idea_id):
         """End the idea's Claude session, e.g. once a plan is created: the next turn starts fresh from the created
         plans instead of replaying an ever-growing session."""
-        state.close_session(self.agent.name, idea_id)
+        if self.agent.session["resetOnCreatedPlan"]:
+            state.close_session(self.agent.name, idea_id)
 
-    def _prompt(self, idea, messages, new, st, plans):
+    def _resumable(self, idea, st, now=None):
+        """The Claude session to resume, or None to start fresh (contract section 6): not one idle longer than
+        idleMinutes, nor one whose last run peaked above maxContextTokens. An unknown end time or peak doesn't
+        block the resume (the first turns of a session have no history to judge by)."""
+        session_id = st.get("session_id")
+        if not session_id:
+            return None
+        limits = self.agent.session
+        ended = st.get("last_ended_at")
+        idle = None
+        try:
+            idle = ((now or datetime.now().astimezone()) - datetime.fromisoformat(ended)).total_seconds() / 60 if ended else None
+        except (ValueError, TypeError):
+            pass   # a malformed or naive time counts as unknown
+        if idle is not None:
+            if idle > limits["idleMinutes"]:
+                log(f"idea #{idea['id']}: session idle {idle:.0f} min (> {limits['idleMinutes']}), starting fresh",
+                    self.agent.name)
+                return None
+        peak = run_log.peak_context(session_id)
+        if peak and peak > limits["maxContextTokens"]:
+            log(f"idea #{idea['id']}: session peaked at {peak} tokens (> {limits['maxContextTokens']}), starting "
+                "fresh", self.agent.name)
+            return None
+        return session_id
+
+    def _prompt(self, idea, messages, new, st, plans, resume=None):
         said = "\n\n".join(self.images.resolve(idea["id"], m["body"]) for m in new)
         note = f"[Note from Talos] {st['note']}\n\n" if st.get("note") else ""
-        if st.get("session_id"):
+        if resume:
             return f"{note}{said}"
         before = messages[:next(i for i, m in enumerate(messages) if m["id"] == new[0]["id"])]
-        context = fresh_context(before, plans, lambda body: self.images.resolve(idea["id"], body))
+        working = self.memory.state(idea["id"]) if self.memory else None
+        context = fresh_context(before, plans, lambda body: self.images.resolve(idea["id"], body), working)
         return f"{note}Idea #{idea['id']}: {idea['title']}\n\n{context}The engineer says:\n\n{said}"
 
     # -- one run --------------------------------------------------------------------------------------------------
@@ -129,7 +160,7 @@ class Conversation:
                                run_log.IDEA, started.isoformat(timespec="seconds"), summary=idea.get("title"))
         result, session, cost, run = None, session_id, None, None
         try:
-            run = self.launcher.start(prompt, model, self.system_prompt(idea), session_id=session_id,
+            run = self.launcher.start(prompt, model, self.system_prompt(idea, fresh=not session_id), session_id=session_id,
                                       new_session_id=None if session_id else live_id,
                                       label=f"{self.agent.name}-idea{idea['id']}")
             on_run(run)

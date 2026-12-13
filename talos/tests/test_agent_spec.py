@@ -32,7 +32,7 @@ class SettingsFromTest(unittest.TestCase):
         self.assertEqual(agent_spec.settings_from(SPEC, FALLBACK), {
             "role_prompt": "You are Achilles.", "model_default": "claude-sonnet-5-5",
             "model_escalate": "claude-sonnet-5-5", "model_by_complexity": {}, "max_turns": 80,
-            "max_iterations": 6, "permission_mode": "acceptEdits"})
+            "max_iterations": 6, "permission_mode": "acceptEdits", "session": agent_spec.SESSION_DEFAULTS})
 
     def test_escalate_and_by_complexity_come_from_model_config(self):
         out = agent_spec.settings_from(spec(modelConfig={"model": "sonnet", "escalate": "opus",
