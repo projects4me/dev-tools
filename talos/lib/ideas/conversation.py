@@ -10,11 +10,11 @@ from .. import runs as run_log
 from ..config import STATE_DIR, log
 from . import plan as plans
 from . import policy, screens, state
+from .context import fresh_context
 from .images import Images
 
 FIX_PLAN = ("The nestor-plan block in your last reply could not be used: {error}. Reply with only the corrected "
             "nestor-plan block (your answer and screens were kept).")
-HISTORY = 20                 # earlier messages replayed when there is no session to resume
 FLUSH_SECONDS = 0.3          # text is published in small batches, not per token
 
 
@@ -58,25 +58,26 @@ class Conversation:
         new = policy.unanswered(messages, st.get("answered_upto"))
         if not new:
             return False
-        prompt = self._prompt(idea, messages, new, st)
+        prompt = self._prompt(idea, messages, new, st, data.get("plans") or [])
         self.kb.ensure_fresh(lambda text: self.progress.publish(idea, {"phase": "step", "text": text}))
         answered = self._converse(idea, prompt, st.get("session_id"), st.get("session_cost_usd") or 0, on_run)
         state.update(self.agent.name, idea_id, answered_upto=new[-1]["id"],
                      **({"note": ""} if answered and st.get("note") else {}))
         return True
 
-    def _prompt(self, idea, messages, new, st):
+    def close_session(self, idea_id):
+        """End the idea's Claude session, e.g. once a plan is created: the next turn starts fresh from the created
+        plans instead of replaying an ever-growing session."""
+        state.close_session(self.agent.name, idea_id)
+
+    def _prompt(self, idea, messages, new, st, plans):
         said = "\n\n".join(self.images.resolve(idea["id"], m["body"]) for m in new)
         note = f"[Note from Talos] {st['note']}\n\n" if st.get("note") else ""
         if st.get("session_id"):
             return f"{note}{said}"
         before = messages[:next(i for i, m in enumerate(messages) if m["id"] == new[0]["id"])]
-        earlier = [m for m in before if m["role"] in ("user", "agent")][-HISTORY:]
-        history = ""
-        if earlier:
-            lines = [f"{'Engineer' if m['role'] == 'user' else 'You'}: {self.images.resolve(idea['id'], m['body'])[:1500]}" for m in earlier]
-            history = "Earlier in this conversation (your previous session is gone):\n\n" + "\n\n".join(lines) + "\n\n"
-        return f"{note}Idea #{idea['id']}: {idea['title']}\n\n{history}The engineer says:\n\n{said}"
+        context = fresh_context(before, plans, lambda body: self.images.resolve(idea["id"], body))
+        return f"{note}Idea #{idea['id']}: {idea['title']}\n\n{context}The engineer says:\n\n{said}"
 
     # -- one run --------------------------------------------------------------------------------------------------
 

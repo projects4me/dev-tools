@@ -39,6 +39,7 @@
     "Bash(dev-tools/ai/ai screen:*)",
     "Bash(dev-tools/ai/ai look:*)",
     "mcp__gaia__gaia_get_issue",
+    "mcp__gaia__gaia_get_idea",
     "mcp__gaia__gaia_get_doc",
     "mcp__gaia__gaia_get_file",
     "mcp__gaia__gaia_list_docs",
