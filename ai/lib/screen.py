@@ -12,8 +12,9 @@ TALOS_LIB = Path(__file__).resolve().parents[2] / "talos" / "lib"
 PREVIEWS = "previews"
 
 
-def _talos():
-    """Talos' lib package under another name: `lib` here is ai's own package."""
+def talos_module(dotted):
+    """A module of Talos' lib package (e.g. "ideas.browser"), loaded under another name: `lib` here is ai's own
+    package."""
     name = "talos_lib"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(name, TALOS_LIB / "__init__.py",
@@ -21,8 +22,11 @@ def _talos():
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
-    return (import_module(f"{name}.ideas.screens"), import_module(f"{name}.ideas.render"),
-            import_module(f"{name}.ideas.styles"), import_module(f"{name}.config"))
+    return import_module(f"{name}.{dotted}")
+
+
+def _talos():
+    return tuple(talos_module(m) for m in ("ideas.screens", "ideas.render", "ideas.styles", "config"))
 
 
 def style_source(sheets, fonts):

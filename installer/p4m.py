@@ -2108,6 +2108,34 @@ def cmd_test_prepare(args) -> int:
     return 0
 
 
+def _prometheus_box(src: Path) -> "testenv.PrometheusTestContainer":
+    try:
+        return testenv.PrometheusTestContainer(
+            src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY),
+            parallel=_test_parallel())
+    except ValueError as e:
+        raise P4MError(str(e))
+
+
+def _build_prometheus(args) -> int:
+    """A development build of the checkout as it is (not merged with dev), made in its test container against the
+    local stack's URLs and copied to --out: what `ai look` serves."""
+    src = _test_checkout(args, "prometheus", doing="building")
+    box = _prometheus_box(src)
+    with inuse.using(TEST_STATE_DIR, box.name):
+        try:
+            if box.ensure():
+                info(f"started {box.name} for {src} (the first install takes a few minutes)")
+            changed = box.sync()
+            built, message = box.build_app(args.out, base_url_env()["prometheus"])
+        except testenv.TestEnvError as e:
+            raise P4MError(str(e))
+    if not built:
+        raise P4MError(message)
+    ok(f"{len(changed)} file(s) synced, {message}")
+    return 0
+
+
 def cmd_test(args) -> int | None:
     ensure_docker(start=False)
     t = args.test_cmd
@@ -2141,12 +2169,12 @@ def cmd_test(args) -> int | None:
         if t == "api":
             ok(f"reports in {src / 'output'}") if rc == 0 else err(f"api tests failed - reports in {src / 'output'}")
         sys.exit(rc)
+    if t == "build":
+        return _build_prometheus(args)
     if t in ("ember", "lint"):
         src = _test_checkout(args, "prometheus")
+        box = _prometheus_box(src)
         try:
-            box = testenv.PrometheusTestContainer(
-                src, TEST_STATE_DIR, memory=settings().get("PROMETHEUS_TEST_MEMORY", testenv.PROMETHEUS_MEMORY),
-                parallel=_test_parallel())
             limits = _test_limits()
         except ValueError as e:
             raise P4MError(str(e))
@@ -2688,6 +2716,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--filter", help="QUnit filter: text, or /regex/")
     t.add_argument("--src", help="checkout to test (default: the workspace's prometheus)")
     t.add_argument("--fresh", action="store_true", help="recreate the test container (full rebuild)")
+    t = tsub.add_parser("build", help="prometheus development build of a checkout (in its test container, against "
+                                      "the local stack's URLs), copied to --out; what `ai look` serves")
+    t.add_argument("--src", help="checkout to build (default: the workspace's prometheus)")
+    t.add_argument("--out", required=True, metavar="DIR", help="folder the build is copied to (emptied first)")
     t = tsub.add_parser("lint", help="prometheus lint steps of its ci.yml on the synced source (as CI runs them)")
     t.add_argument("--src", help="checkout to lint (default: the workspace's prometheus)")
     t.add_argument("--fresh", action="store_true", help="recreate the test container (full rebuild)")

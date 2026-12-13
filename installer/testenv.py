@@ -50,7 +50,8 @@ IS_WINDOWS = os.name == "nt"
 LABEL = "p4m.test"
 BUILD_DIR = "/tmp/p4m-test-dist"
 BUILD_LOG = "/tmp/p4m-build.log"
-BUILD_PID = "/tmp/p4m-build.pid"    # pid of the watch build p4m started (it execs ember, so pid == ember)
+APP_DIR = "/tmp/p4m-app-dist"      # development build of `p4m test build` (ai look serves it)
+BUILD_PID = "/tmp/p4m-build.pid"   # pid of the watch build p4m started (it execs ember, so pid == ember)
 # Pids (one per line) with the build log open whose process group is not the recorded watch build's.
 STALE_SCRIPT = f"""keep=$(cat {BUILD_PID} 2>/dev/null); kg=
 [ -n "$keep" ] && kg=$(awk '{{print $5}}' /proc/$keep/stat 2>/dev/null)
@@ -1020,6 +1021,25 @@ class PrometheusTestContainer(CopiedSourceContainer):
                 return False, "ember build stopped:\n" + log.strip()[-1500:]
             time.sleep(1)
         return False, f"test build did not finish within {timeout}s ({BUILD_LOG} in {self.name})"
+
+    def build_app(self, out_dir, env, timeout=1200):
+        """A development build of the synced source (`ember build --environment=development` with `env`, e.g.
+        API_HOST_DEV), copied to `out_dir` on the host, which is emptied first. Runs next to the watch test build,
+        in its own output folder. Returns (ok, message)."""
+        flags = [a for k, v in sorted(env.items()) for a in ("-e", f"{k}={v}")]
+        try:
+            r = _docker("exec", *flags, "-w", "/prometheus", self.name, "sh", "-c",
+                        f"rm -rf {APP_DIR} && exec ./node_modules/.bin/ember build --environment=development "
+                        f"--output-path={APP_DIR} 2>&1", check=False, timeout=timeout)
+        except DockerTimeout:
+            return False, f"the development build did not finish within {timeout}s"
+        if r.returncode != 0:
+            return False, "development build failed:\n" + (r.stdout or r.stderr or "").strip()[-1500:]
+        out = Path(out_dir)
+        shutil.rmtree(out, ignore_errors=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _docker("cp", f"{self.name}:{APP_DIR}/.", str(out))
+        return True, f"development build copied to {out}"
 
     def has_ember_exam(self):
         """True when the checkout's package.json lists ember-exam (branches cut before aprom-5216 don't)."""
