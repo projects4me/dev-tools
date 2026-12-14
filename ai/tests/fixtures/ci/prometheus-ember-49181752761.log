@@ -1,0 +1,296 @@
+Build-and-Test	Run Ember test	﻿2026-12-13T23:57:20.0046035Z ##[group]Run COVERAGE=true npx ember exam --load-balance --parallel=2
+Build-and-Test	Run Ember test	2026-12-13T23:57:20.0046788Z [36;1mCOVERAGE=true npx ember exam --load-balance --parallel=2[0m
+Build-and-Test	Run Ember test	2026-12-13T23:57:20.0047192Z [36;1mnpx ember coverage-merge[0m
+Build-and-Test	Run Ember test	2026-12-13T23:57:20.0079937Z shell: /usr/bin/bash -e {0}
+Build-and-Test	Run Ember test	2026-12-13T23:57:20.0080215Z ##[endgroup]
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.3214472Z ok 201 Chrome 158.0 - [737 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Another schema version opens the editor read-only
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.3216660Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.3217338Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.3218181Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.3219045Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.4948434Z ok 202 Chrome 158.0 - [709 ms] - Browser Id 1 - Feature: Docs | History: Scenario: History open in the URL opens the pane
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.4955965Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.4956761Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.4977319Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.4978302Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.9690688Z ok 203 Chrome 158.0 - [648 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Without a collab server the paper shows the read-only body
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.9692093Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.9692762Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.9703468Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:29.9737264Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1806062Z not ok 204 Chrome 158.0 - [683 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Versions are grouped by day with kind labels
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1833811Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1834565Z         actual: >
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1835340Z             Yesterday
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1835967Z         expected: >
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1836562Z             Today,Yesterday
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1837175Z         stack: >
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1838073Z                 at Object.<anonymous> (http://localhost:7357/assets/tests.js:83086:18)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1839466Z                 at Object.invoke (webpack://__ember_auto_import__/./node_modules/yadda/lib/fn.js?:1:232)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1840876Z                 at eval (webpack://__ember_auto_import__/./node_modules/yadda/lib/Macro.js?:2:891)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1842247Z                 at eval (webpack://__ember_auto_import__/./node_modules/yadda/lib/Array.js?:1:1993)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1843856Z                 at eval (webpack://__ember_auto_import__/./node_modules/yadda/lib/Array.js?:1:1485)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1845235Z                 at eval (webpack://__ember_auto_import__/./node_modules/yadda/lib/Array.js?:1:1930)
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1846214Z         message: >
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1846825Z             the first day labels
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1847467Z         negative: >
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1848018Z             false
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1860635Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1861826Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.1863089Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.6528598Z ok 205 Chrome 158.0 - [684 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: A connection that closes before it syncs leaves the read-only body
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.6535933Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.6536516Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.6537684Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.6538650Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.8550772Z ok 206 Chrome 158.0 - [675 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Every kind has its label
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.8566642Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.8592534Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.8593374Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:30.8593991Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5434239Z ok 207 Chrome 158.0 - [683 ms] - Browser Id 1 - Feature: Docs | History: Scenario: The Named filter shows only named versions
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5441087Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5441505Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5442119Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5442956Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5605840Z ok 208 Chrome 158.0 - [905 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The format toolbar formats text, sets and removes a link and inserts a table
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5607487Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5607912Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5608483Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:31.5609041Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2260858Z ok 209 Chrome 158.0 - [683 ms] - Browser Id 1 - Feature: Docs | History: Scenario: No named versions
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2261863Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2262292Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2263658Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2264690Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2933050Z ok 210 Chrome 158.0 - [729 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The format buttons are missing when the editor is read-only
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2934402Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2934969Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2935951Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.2936845Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.8626796Z ok 211 Chrome 158.0 - [640 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A doc without versions
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.8627732Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.8628267Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.8629010Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.8629716Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.9869332Z ok 212 Chrome 158.0 - [698 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The save status follows the provider's unsynced changes
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.9870973Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.9871641Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.9872807Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:32.9873640Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5859291Z ok 213 Chrome 158.0 - [720 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A failed load shows the error and Retry loads again
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5882766Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5883528Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5884462Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5885719Z             {"type":"error","text":"The versions of the doc could not be loaded [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.5886663Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.7264605Z ok 214 Chrome 158.0 - [741 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The save status says Offline while disconnected and Saved again once back
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.7291650Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.7299472Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.7300291Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:33.7300830Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.2396728Z ok 215 Chrome 158.0 - [642 ms] - Browser Id 1 - Feature: Docs | History: Scenario: No History button without docversion.read
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.2401646Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.2402554Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.2403307Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.2403968Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.4292094Z ok 216 Chrome 158.0 - [703 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The save status shows unsaved since the server's message and saved clears it
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.4293388Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.4293623Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.4294125Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.4294839Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.9609505Z ok 217 Chrome 158.0 - [735 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Selecting a version shows its content read-only
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.9614425Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.9614822Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.9615560Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:34.9617012Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.1654797Z ok 218 Chrome 158.0 - [734 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: A locked doc shows the locked banner and no save status
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.1669703Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.1679536Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.1680357Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.1681111Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.6784211Z ok 219 Chrome 158.0 - [708 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A reload keeps the selected version
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.6789056Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.6793364Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.6841307Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.6843013Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.8858731Z ok 220 Chrome 158.0 - [720 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The locked banner shows when the server holds the connection read-only because of a lock
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.8861490Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.8862224Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.8863544Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:35.8864519Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.3720191Z ok 221 Chrome 158.0 - [697 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Back to current clears the selection
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.3725957Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.3726582Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.3727545Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.3753309Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.6350848Z ok 222 Chrome 158.0 - [748 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Read-only access shows the read-only banner
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.6383736Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.6391545Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.6393224Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:36.6394245Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.1204369Z ok 223 Chrome 158.0 - [749 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A version that no longer exists
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.1208605Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.1209043Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.1209814Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.1210574Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.3414974Z ok 224 Chrome 158.0 - [707 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: A newer schema shows the reload banner
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.3416018Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.3416577Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.3417379Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.3417844Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.7951400Z ok 225 Chrome 158.0 - [677 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A failed version load shows the error and Retry loads again
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.7985099Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.7997834Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.7998874Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.8000223Z             {"type":"error","text":"The version could not be loaded [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:37.8001221Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.1294625Z ok 226 Chrome 158.0 - [789 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: An access back to writable reloads the editor on a fresh Y.Doc and clears the banner
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.1300956Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.1301531Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.1302862Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.1303967Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.4470435Z ok 227 Chrome 158.0 - [651 ms] - Browser Id 1 - Feature: Docs | History: Scenario: The version html is sanitized
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.4493381Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.4494049Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.4495098Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.4499938Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.8496304Z ok 228 Chrome 158.0 - [718 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The deleted message shows that the doc was deleted
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.8519255Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.8519937Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.8521055Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:38.8523747Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.2602621Z ok 229 Chrome 158.0 - [812 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Compare a version with the current content
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.2603986Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.2604620Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.2605554Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.2606563Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.6013834Z ok 230 Chrome 158.0 - [749 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Closing the connection with 4401 shows that the doc was deleted
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.6015604Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.6016200Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.6017127Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:39.6035879Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.0184005Z ok 231 Chrome 158.0 - [757 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Compare two versions
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.0213248Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.0216223Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.0217767Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.0218869Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.3879444Z ok 232 Chrome 158.0 - [788 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: A doc with Clio suggestions shows each kind in the editor
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.3880751Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.3881136Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.3882010Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.3883003Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.7730553Z ok 233 Chrome 158.0 - [754 ms] - Browser Id 1 - Feature: Docs | History: Scenario: Swap the base
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.7731509Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.7732032Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.7732966Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:40.7733433Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.0902614Z ok 234 Chrome 158.0 - [702 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: A proposed block is framed and tinted as an insert or a delete suggestion
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.0907021Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.0907634Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.0908535Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.0909391Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.5126484Z ok 235 Chrome 158.0 - [737 ms] - Browser Id 1 - Feature: Docs | History: Scenario: No differences
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.5143452Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.5144664Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.5145775Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.5146728Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.7854498Z ok 236 Chrome 158.0 - [693 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: The read-only body shows Clio suggestions too
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.7856173Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.7863063Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.7864155Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:41.7865102Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.7064545Z ok 237 Chrome 158.0 - [921 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Accept an inline suggestion from its popover
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.7077685Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.7115507Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.7116646Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.7120148Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8807848Z ok 238 Chrome 158.0 - [1379 ms] - Browser Id 1 - Feature: Docs | History: Scenario: A failed load shows the error and Retry loads again
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8823193Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8839188Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8859091Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8862119Z             {"type":"error","text":"The versions could not be compared [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:42.8865694Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.5611395Z ok 239 Chrome 158.0 - [854 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Reject an inline suggestion without a reason
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.5612870Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.5613371Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.5614290Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.5615165Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.6578985Z ok 240 Chrome 158.0 - [761 ms] - Browser Id 1 - Feature: Docs | Linked docs: Scenario: A doc without links shows the empty state
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.6580532Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.6581323Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.6582526Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:43.6583561Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.3204193Z ok 241 Chrome 158.0 - [757 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Accept a proposed block
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.3218144Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.3249908Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.3250734Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.3251491Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.4264856Z ok 242 Chrome 158.0 - [766 ms] - Browser Id 1 - Feature: Docs | Linked docs: Scenario: Outgoing links and backlinks show with their type and project
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.4266254Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.4266723Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.4267567Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:44.4268489Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.1275146Z ok 243 Chrome 158.0 - [808 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Edit a proposed block accepts it
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.1280816Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.1281498Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.1282781Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.1283715Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2514428Z ok 244 Chrome 158.0 - [825 ms] - Browser Id 1 - Feature: Docs | Linked docs: Scenario: Link the doc to a doc of another project
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2515731Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2516193Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2516989Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2518109Z             {"type":"error","text":"must pass function to button component"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.2518796Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.8984035Z ok 245 Chrome 158.0 - [769 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Typing into a suggestion accepts it
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.9014436Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.9015149Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.9020164Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:45.9021130Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0594482Z ok 246 Chrome 158.0 - [809 ms] - Browser Id 1 - Feature: Docs | Linked docs: Scenario: Gaia refuses a duplicate link and the panel says why
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0607523Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0608368Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0609798Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0622140Z             {"type":"error","text":"must pass function to button component"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.0623290Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.6834440Z ok 247 Chrome 158.0 - [781 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Reject a proposed block with a reason
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.6863706Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.6870438Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.6871396Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.6872272Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.8864573Z ok 248 Chrome 158.0 - [814 ms] - Browser Id 1 - Feature: Docs | Linked docs: Scenario: Remove an outgoing link after the confirm
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.8876676Z     ---
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.8877350Z         browser log: |
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.8878414Z             {"type":"error","text":"Hermes connect_error xhr poll error [object Object]"}
+Build-and-Test	Run Ember test	2026-12-14T00:00:46.8879455Z     ...
+Build-and-Test	Run Ember test	2026-12-14T00:00:47.4330976Z ok 249 Chrome 158.0 - [753 ms] - Browser Id 2 - Feature: Docs | Editor: Scenario: Stop a streaming suggestion
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5722816Z ok 3312 Chrome 158.0 - [0 ms] - Browser Id 2 - Unit | Utility | workflow/node-geometry: edgePath is forward from a distance of 40 and wraps around below it
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5725061Z ok 3313 Chrome 158.0 - [0 ms] - Browser Id 2 - Unit | Utility | workflow/node-geometry: edgePath only uses horizontal and vertical segments
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5734950Z ok 3314 Chrome 158.0 - [65 ms] - Browser Id 1 - Unit | Utility | ui/lane-peek: open lanes and points outside any lane are ignored
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5863219Z ok 3315 Chrome 158.0 - [1 ms] - Browser Id 2 - Unit | Utility | workflow/run-trace: parseJson reads text and objects and tolerates garbage
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5865990Z ok 3316 Chrome 158.0 - [0 ms] - Browser Id 2 - Unit | Utility | workflow/run-trace: normalizeSteps orders by sequence and pretty-prints inputs
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5867967Z ok 3317 Chrome 158.0 - [1 ms] - Browser Id 2 - Unit | Utility | workflow/run-trace: a trace finds the steps of nodes and the edges taken
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5872099Z ok 3318 Chrome 158.0 - [0 ms] - Browser Id 2 - Unit | Utility | workflow/run-trace: a node the run came back to keeps every edge taken from it
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.5902245Z ok 3319 Chrome 158.0 - [0 ms] - Browser Id 2 - Unit | Utility | workflow/run-trace: a node the run failed at on a later visit shows the latest status
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.7964692Z Out of requested 2 browser(s), 2 browser(s) was launched & completed.
+Build-and-Test	Run Ember test	2026-12-14T00:06:01.8005742Z All browsers to exited.
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9537416Z BadRequestError: request aborted
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9538889Z     at IncomingMessage.onAborted (/home/runner/work/prometheus/prometheus/node_modules/raw-body/index.js:245:10)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9540258Z     at IncomingMessage.emit (node:events:519:28)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9541152Z     at IncomingMessage._destroy (node:_http_incoming:221:10)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9542067Z     at _destroy (node:internal/streams/destroy:122:10)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9543325Z     at IncomingMessage.destroy (node:internal/streams/destroy:84:5)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9544140Z     at abortIncoming (node:_http_server:838:9)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9544801Z     at socketOnClose (node:_http_server:832:3)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9545424Z     at Socket.emit (node:events:531:35)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9546016Z     at TCP.<anonymous> (node:net:347:12)
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9546401Z 
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9546570Z 1..3319
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9546932Z # tests 3319
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9547304Z # pass  3315
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9548098Z # skip  0
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9548336Z # todo  3
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9548563Z # fail  1
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9551041Z Testem finished with non-zero exit code. Tests failed.
+Build-and-Test	Run Ember test	2026-12-14T00:06:02.9551507Z 
+Build-and-Test	Run Ember test	2026-12-14T00:06:03.3608118Z ##[error]Process completed with exit code 1.

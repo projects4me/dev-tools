@@ -1,0 +1,11 @@
+Lint	Run lint	2026-12-13T18:30:00.0000000Z > prometheus@0.0.0 lint:js
+Lint	Run lint	2026-12-13T18:30:00.0000000Z > eslint . --cache
+Lint	Run lint	2026-12-13T18:30:00.0000000Z 
+Lint	Run lint	2026-12-13T18:30:00.0000000Z /home/runner/work/prometheus/prometheus/app/components/issue/card.js
+Lint	Run lint	2026-12-13T18:30:00.0000000Z   12:3  error  'unused' is assigned a value but never used  no-unused-vars
+Lint	Run lint	2026-12-13T18:30:00.0000000Z 
+Lint	Run lint	2026-12-13T18:30:00.0000000Z app/templates/components/issue/card.hbs
+Lint	Run lint	2026-12-13T18:30:00.0000000Z   4:2  error  Unexpected {{log}} usage.  no-log
+Lint	Run lint	2026-12-13T18:30:00.0000000Z 
+Lint	Run lint	2026-12-13T18:30:00.0000000Z ✖ 2 problems (2 errors, 0 warnings)
+Lint	Run lint	2026-12-13T18:30:00.0000000Z ##[error]Process completed with exit code 1.

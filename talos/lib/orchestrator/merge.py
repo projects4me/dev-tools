@@ -7,6 +7,9 @@ from ..ai_cli import ai_json
 from ..config import TalosError
 from . import github
 
+CI_FAILURES_TIMEOUT = 90      # seconds for `ai ci-failures` to read one run's log
+FAILURE_KEYS = ("job", "step", "kind", "name", "detail")
+
 
 class Merger:
     """The merge gate and the merge, as Agent Agamemnon. Gate results are `ai mergecheck --json`'s:
@@ -80,6 +83,30 @@ class Merger:
             job, _, rest = line.partition("\t")      # "<job>\t<step>\t<time> <text>"
             lines.setdefault(job, []).append(rest.partition("\t")[2] or rest)
         return {job: "\n".join(rows[-tail:]) for job, rows in lines.items()}
+
+    def ci_failures(self, repo, run):
+        """The failing tests `ai ci-failures` finds in the run's whole failed-steps log:
+        {"failures": [{"job", "step", "kind", "name", "detail"}], "total"}; TalosError for any other reply."""
+        reply = ai_json(self.env(), "ci-failures", repo, str(run), timeout=CI_FAILURES_TIMEOUT)
+        failures = reply.get("failures") if isinstance(reply, dict) else None
+        if not isinstance(failures, list) or not all(isinstance(f, dict) for f in failures):
+            raise TalosError(f"ai ci-failures {repo} {run}: unexpected reply {str(reply)[:200]}")
+        failures = [{k: str(f.get(k) or "") for k in FAILURE_KEYS} for f in failures]
+        total = reply.get("total")
+        return {"failures": failures, "total": max(total, len(failures)) if isinstance(total, int) else len(failures)}
+
+    def runs_failures(self, repo, runs):
+        """The failing tests of several runs: {"failures", "total", "error"}. A run whose log can't be read stops the
+        reading ("error" says why), so a hanging gh costs one timeout, not one per run."""
+        found, total = [], 0
+        for run in sorted(set(runs)):
+            try:
+                result = self.ci_failures(repo, run)
+            except TalosError as e:
+                return {"failures": found, "total": total, "error": f"CI run {run}: {e}"}
+            found += result["failures"]
+            total += result["total"]
+        return {"failures": found, "total": total, "error": None}
 
     def base_run(self, repo, run, base):
         """The latest completed run of the same workflow on the base branch:

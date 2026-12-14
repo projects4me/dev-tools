@@ -1,0 +1,22 @@
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z Running mode backend
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z PASS docassist-create-ares-unavailable
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z [31mFAIL nosmtp-settings-test-email-no-host[0m
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z   - status: expected 502, got 422
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z   - jsonEqual: testResult expected 'UNKNOWN_ERROR', got 'SMTP_PASSWORD_REQUIRED'
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z PASS notifications-list
+API + PHPUnit	Run api-tester (backend)	2026-12-13T18:30:00.0000000Z Summary: 410 passed, 1 failed, 2 skipped
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z PHPUnit 11.5.0 by Sebastian Bergmann and contributors.
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z There were 2 failures:
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 1) Gaia\Tests\Controller\Components\Collab\DocAccessComponentTest::testLockedIsSentOnce
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z Failed asserting that false is true.
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z /home/runner/work/gaia/gaia/tests/api/DocAccessComponentTest.php:88
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 2) Gaia\Tests\Libraries\Runtime\JobQueueTest::testReplayKeepsOrder
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z Failed asserting that two arrays are identical.
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z 
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z FAILURES!
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z Tests: 900, Assertions: 4000, Failures: 2.
+API + PHPUnit	Run PHPUnit	2026-12-13T18:30:00.0000000Z ##[error]Process completed with exit code 1.
