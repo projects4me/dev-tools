@@ -20,6 +20,15 @@ def _now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+PERMISSION_MESSAGE = "Agamemnon's GitHub token can't re-run workflows: it needs Actions read and write"
+
+
+def is_permission_error(error):
+    """gh reports a 403 on a re-run as "cannot be rerun; its workflow file may be broken"; a token without Actions
+    write says "Resource not accessible". A rate-limit 403 says neither and stays on the retry path."""
+    return "Resource not accessible" in error or "cannot be rerun" in error
+
+
 class MergeSweeper:
     """Merges as one orchestrator agent (kind orchestrator) for its worker (kind issues)."""
 
@@ -161,10 +170,12 @@ class MergeSweeper:
             store.note_ci_rerun(record["id"], sha, self.now(), f"CI re-run on {sha[:7]} failed: {error}", error)
             log(f"#{number} re-running failed CI of PR {repo}#{pr} failed ({errors + 1} of "
                 f"{s.ci_rerun_errors}): {error}", self.agent.name)
-            if errors + 1 >= s.ci_rerun_errors:
+            permission = is_permission_error(error)      # a retry can't fix a token: don't spend the second attempt
+            if permission or errors + 1 >= s.ci_rerun_errors:
                 record = {**record, "ci_rerun_error": error}
-                return self._hand_back(issue, pr, f"Re-running the failed CI failed {errors + 1} times: {error}. "
-                                       f"Failed: {listed}", record,
+                why = (f"{PERMISSION_MESSAGE}. Failed: {listed}. gh said: {error}" if permission else
+                       f"Re-running the failed CI failed {errors + 1} times: {error}. Failed: {listed}")
+                return self._hand_back(issue, pr, why, record,
                                        ci={**ci, "rerunErrors": errors + 1, "lastRerunError": error})
             return "CI re-run failed"
         attempt = count + 1

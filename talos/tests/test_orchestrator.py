@@ -571,18 +571,38 @@ class AutoMergeTest(SweepTest):
     def test_a_failing_rerun_is_counted_and_handed_back_with_the_error(self):
         tracker = FakeTracker([self.clean()])
         merger = FakeMerger(gate("fail", ("ci", "failed: build")))
-        merger.rerun_error = "gh run rerun 99: HTTP 403: Resource not accessible by personal access token"
+        merger.rerun_error = "gh run rerun 99: connection reset"
         o = self.merging(tracker, merger)
         o.sweep()                                       # error 1 of 2: recorded, still with the merger
         record = store.find_open_merge("agamemnon", 5, 77)
         self.assertEqual((record["ci_rerun_errors"], record["ci_rerun_count"]), (1, 0))
-        self.assertIn("HTTP 403", record["ci_rerun_error"])
+        self.assertIn("connection reset", record["ci_rerun_error"])
         self.assertEqual(tracker.issues[5]["assignee"], MERGER_ID)
         o.sweep()                                       # error 2 of 2: handed back, never loops
         self.assertEqual(tracker.issues[5]["assignee"], OWNER)
         self.assertIn("failed 2 times", tracker.comments[-1][2])
-        self.assertIn("HTTP 403", tracker.comments[-1][2])
+        self.assertIn("connection reset", tracker.comments[-1][2])
         self.assertEqual(merger.reruns, [])
+
+    def test_a_403_on_the_rerun_is_a_permission_problem_handed_back_after_one_attempt(self):
+        for error in ("gh run rerun 99: run 99 cannot be rerun; its workflow file may be broken",
+                      "gh run rerun 99: HTTP 403: Resource not accessible by personal access token"):
+            with self.subTest(error=error):
+                store.reset_ci_rerun("agamemnon", 5, 77)
+                tracker = FakeTracker([self.clean()])
+                merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+                merger.rerun_error = error
+                self.merging(tracker, merger).sweep()
+                self.assertEqual(tracker.issues[5]["assignee"], OWNER)
+                self.assertIn("needs Actions read and write", tracker.comments[-1][2])
+                self.assertEqual(merger.reruns, [])
+
+    def test_a_rate_limit_403_on_the_rerun_keeps_retrying(self):
+        tracker = FakeTracker([self.clean()])
+        merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+        merger.rerun_error = "gh run rerun 99: HTTP 403: API rate limit exceeded"
+        self.merging(tracker, merger).sweep()
+        self.assertEqual(tracker.issues[5]["assignee"], MERGER_ID)
 
     def test_the_rerun_error_limit_is_per_head(self):
         tracker = FakeTracker([self.clean()])
