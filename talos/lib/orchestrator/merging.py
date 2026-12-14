@@ -144,13 +144,16 @@ class MergeSweeper:
         runs = [j["run"] for j in jobs if j["run"]]
         ci = ci_state(sha, jobs, count, s.ci_rerun_attempts, errors, record.get("ci_rerun_error"))
         if errors >= s.ci_rerun_errors:
+            failures = self._failures(number, repo, runs)
             return self._hand_back(issue, pr, f"Re-running the failed CI failed {errors} times: "
-                                   f"{record.get('ci_rerun_error') or 'no error text'}. Failed: {listed}", record,
-                                   ci=ci)
+                                   f"{record.get('ci_rerun_error') or 'no error text'}. Failed: {listed}"
+                                   f"{failing_tests(failures)}", record, ci={**ci, **ci_failures(failures)})
         if step == policy.HAND_BACK or not runs:
             why = (f"CI failed again after {count} re-run{'s' if count != 1 else ''}" if step == policy.HAND_BACK
                    else "CI failed and has no job to re-run")
-            return self._fix_or_hand_back(issue, pr, f"{why}: {listed}", record, ci=ci)
+            failures = self._failures(number, repo, runs)
+            return self._fix_or_hand_back(issue, pr, f"{why}: {listed}{failing_tests(failures)}", record,
+                                          ci={**ci, **ci_failures(failures)})
         if self.dry_run:
             log(f"#{number} dry run, would re-run failed CI of PR {repo}#{pr}: {listed}", self.agent.name)
             return "would re-run CI (dry run)"
@@ -163,9 +166,11 @@ class MergeSweeper:
                 f"{s.ci_rerun_errors}): {error}", self.agent.name)
             if errors + 1 >= s.ci_rerun_errors:
                 record = {**record, "ci_rerun_error": error}
+                failures = self._failures(number, repo, runs)
                 return self._hand_back(issue, pr, f"Re-running the failed CI failed {errors + 1} times: {error}. "
-                                       f"Failed: {listed}", record,
-                                       ci={**ci, "rerunErrors": errors + 1, "lastRerunError": error})
+                                       f"Failed: {listed}{failing_tests(failures)}", record,
+                                       ci={**ci, "rerunErrors": errors + 1, "lastRerunError": error,
+                                           **ci_failures(failures)})
             return "CI re-run failed"
         attempt = count + 1
         store.note_ci_rerun(record["id"], sha, self.now(), f"re-ran failed CI on {sha[:7]}: {listed}")
@@ -177,6 +182,14 @@ class MergeSweeper:
                       f"{s.ci_rerun_attempts}; if they still fail after the last one the issue goes to the "
                       f"owner.</p>")
         return "re-ran failed CI"
+
+    def _failures(self, number, repo, runs):
+        """The failing tests `ai ci-failures` finds in the runs' whole logs (the log tail often misses them):
+        {"failures", "total"}. An unreadable log is logged and the hand-back names the jobs alone."""
+        found = self.merger.runs_failures(repo, runs)
+        if found["error"]:
+            log(f"#{number} failing tests unreadable: {found['error']}", self.agent.name)
+        return found
 
     def _fix_or_hand_back(self, issue, pr, detail, record, ci=None):
         """CI stays red: the worker fixes it while it has CI-fix attempts left (maxCiFixAttempts per issue, cleared by
@@ -267,8 +280,27 @@ class MergeSweeper:
             log(f"#{number} comment failed: {e}", self.agent.name)
 
 
+FAILING_SHOWN = 5
+
+
+def failing_tests(found, shown=FAILING_SHOWN):
+    """'; failing: <name>, <name> (+N more)' naming the failing tests `ai ci-failures` found ({"failures", "total"}),
+    or '' for none. N counts the names not shown and the failures `ai` didn't return."""
+    names = list(dict.fromkeys(f["name"] for f in found["failures"]))
+    if not names:
+        return ""
+    hidden = max(len(names) - shown, 0) + max(found["total"] - len(found["failures"]), 0)
+    return "; failing: " + ", ".join(names[:shown]) + (f" (+{hidden} more)" if hidden else "")
+
+
+def ci_failures(found):
+    """The triage packet's part of the failing tests: the ones `ai ci-failures` returned and how many it found."""
+    return {"failures": found["failures"], "failuresTotal": found["total"]}
+
+
 def ci_state(head, jobs, reruns, attempts, errors, error):
-    """The CI part of a triage packet: the PR head, its failed jobs ({"name", "url"}) and the re-runs spent on it."""
+    """The CI part of a triage packet: the PR head, its failed jobs ({"name", "url"}) and the re-runs spent on it. A
+    hand-back adds "failures", the failing tests `ai ci-failures` found in the whole logs."""
     return {"head": head, "failedJobs": [{"name": j["name"], "url": j.get("url") or ""} for j in jobs],
             "reruns": reruns, "rerunAttempts": attempts, "rerunErrors": errors, "lastRerunError": error or None}
 

@@ -15,6 +15,7 @@ from lib import db, registry, sessions  # noqa: E402
 from lib.config import TalosError  # noqa: E402
 from lib.orchestrator import github, policy  # noqa: E402
 from lib.orchestrator.keeper import BranchKeeper  # noqa: E402
+from lib.orchestrator.merge import Merger  # noqa: E402
 from lib.orchestrator.merging import MergeSweeper  # noqa: E402
 from lib.orchestrator.routes import MergeRoute  # noqa: E402
 from lib.orchestrator import state as store  # noqa: E402
@@ -376,6 +377,7 @@ class FakeMerger:
         self.gates, self.pr, self.merged = list(gates), pr, []
         self.already_merged = already_merged
         self.reruns, self.rerun_error = [], None
+        self.failures, self.failures_error, self.failures_total = [], None, None
 
     def find_pr(self, repo, issue):
         return {"number": self.pr, "merged": self.already_merged,
@@ -383,6 +385,13 @@ class FakeMerger:
 
     def failed_jobs(self, repo, sha):
         return [{"name": "Build-and-Test", "url": "https://github.com/x/actions/runs/99/job/1", "run": "99"}]
+
+    def ci_failures(self, repo, run):
+        if self.failures_error:
+            raise TalosError(self.failures_error)
+        return {"failures": self.failures, "total": self.failures_total or len(self.failures)}
+
+    runs_failures = Merger.runs_failures
 
     def rerun(self, repo, runs):
         if self.rerun_error:
@@ -543,7 +552,53 @@ class AutoMergeTest(SweepTest):
         self.assertEqual(kwargs["ci"], {"head": gate("fail")["sha"], "reruns": 1, "rerunAttempts": 1,
                                         "rerunErrors": 0, "lastRerunError": None,
                                         "failedJobs": [{"name": "Build-and-Test",
-                                                        "url": "https://github.com/x/actions/runs/99/job/1"}]})
+                                                        "url": "https://github.com/x/actions/runs/99/job/1"}],
+                                        "failures": [], "failuresTotal": 0})
+
+    def test_a_ci_handback_names_the_failing_tests_from_the_whole_log(self):
+        tracker = FakeTracker([self.clean()])
+        merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+        merger.failures = [{"job": "Build-and-Test", "step": "Run Ember test", "kind": "ember",
+                            "name": "Feature: Docs | History: Scenario: Versions are grouped by day", "detail": "d"}]
+        o = self.merging(tracker, merger, ci_rerun_attempts=1)
+        o.merges.triage = mock.Mock(**{"enabled.return_value": True, "offer.return_value": mock.Mock(taken=True)})
+        o.sweep()
+        self.sweep_ci(o, 5)
+        args, kwargs = o.merges.triage.offer.call_args
+        self.assertTrue(args[3].endswith("; failing: Feature: Docs | History: Scenario: Versions are grouped by day"))
+        self.assertEqual(kwargs["ci"]["failures"], merger.failures)
+
+    def test_the_handed_back_comment_names_the_failing_tests(self):
+        tracker = FakeTracker([self.clean()])
+        merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+        merger.failures = [{"job": "j", "step": "s", "kind": "phpunit", "name": f"T::test{i}", "detail": ""}
+                           for i in range(7)]
+        o = self.merging(tracker, merger, ci_rerun_attempts=1)
+        o.sweep()
+        self.sweep_ci(o, 5)
+        self.assertEqual(tracker.issues[5]["assignee"], OWNER)
+        self.assertIn("failing: T::test0, T::test1, T::test2, T::test3, T::test4 (+2 more)", tracker.comments[-1][2])
+
+    def test_the_more_count_includes_the_failures_ai_did_not_return(self):
+        tracker = FakeTracker([self.clean()])
+        merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+        merger.failures = [{"job": "j", "step": "s", "kind": "phpunit", "name": "T::t", "detail": ""}]
+        merger.failures_total = 30
+        o = self.merging(tracker, merger, ci_rerun_attempts=1)
+        o.sweep()
+        self.sweep_ci(o, 5)
+        self.assertIn("failing: T::t (+29 more)", tracker.comments[-1][2])
+
+    def test_an_unreadable_log_still_hands_back_with_the_jobs(self):
+        tracker = FakeTracker([self.clean()])
+        merger = FakeMerger(gate("fail", ("ci", "failed: build")))
+        merger.failures_error = "ai ci-failures: exit 1: gh: HTTP 404"
+        o = self.merging(tracker, merger, ci_rerun_attempts=1)
+        o.sweep()
+        self.sweep_ci(o, 5)
+        self.assertEqual(tracker.issues[5]["assignee"], OWNER)
+        self.assertIn("after 1 re-run: Build-and-Test", tracker.comments[-1][2])
+        self.assertNotIn("failing:", tracker.comments[-1][2])
 
     def test_one_rerun_when_the_attempts_are_one(self):
         tracker = FakeTracker([self.clean()])

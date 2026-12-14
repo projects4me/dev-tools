@@ -659,7 +659,10 @@ and is `enabled: false` until the engineer turns it on.
   - `fail` on CI only: re-runs the failed jobs, up to `ciRerunAttempts` (3) times per PR head, waiting a couple of
     minutes after each; the comment says "attempt n of 3". A re-run command that errors (for example a token without
     the Actions permission) is counted with its error text; after `ciRerunErrors` (2) errors at the same head, or
-    after the last re-run fails again, the worker fixes it (below). A new push starts over.
+    after the last re-run fails again, the worker fixes it (below). A new push starts over. That hand-off's comment
+    and the triage packet's `ci.failures` name the failing tests, which `ai ci-failures` reads from the runs' whole
+    logs (a Testem `not ok` is thousands of lines above the tail; adt-5692): the first 5 names and "+N more", the
+    packet `ci.failuresTotal` counting all. A log it can't read (90 s per run) stops the reading and leaves the jobs alone.
   - *CI fix*: the issue is assigned to the worker with the one-off action `ci_fix` (`next_action` in talos.db; see
     Odysseus's `actions`): read the failing job, fix the cause on the branch, run the suite, push and end
     `pr_opened`, so the new head comes back to Agamemnon through the PR hand-off. Up to `maxCiFixAttempts` (3) per issue (`ci_fix_attempts`,
@@ -743,7 +746,7 @@ and is `enabled: false` until the engineer turns it on.
   the premise grants its tier for the incident type, the issue is in an `aga-` milestone, an acting verb has a
   `--why` and the incident has taken fewer than `agaMaxActionsPerIncident` (5) actions; then its own preconditions.
   - Level 0, read (tier `read`, not journaled): `status`, `logs`, `diff`, `pr-diff [file[:line]]` (the PR's committed diff against its base, bounded; says whether the PR added that line), `mergecheck`, `ci-log` (the failed jobs on the PR head: name, URL, last 150 log
-    lines each), `base-ci` (the same workflow's latest completed run on the base branch: whether it passed and
+    lines each, and the failing tests `ai ci-failures` found in the whole log, with their step and message), `base-ci` (the same workflow's latest completed run on the base branch: whether it passed and
     which of the PR's failed jobs also fail there), `workspace`, `overlap`.
   - Level 1, reversible and private: `backup` (tier `restore`: commits the workspace's tracked and untracked files
     through a scratch index to `refs/agamemnon/backup/<issue>/<time>` and pushes it as Odysseus; never `git

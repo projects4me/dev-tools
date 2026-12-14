@@ -62,7 +62,7 @@ class Settings:
 @dataclass
 class Ports:
     tracker: object                     # Gaia as Agamemnon: issue, assign, comment, status_of, create_issue, set_status
-    merger: object                      # orchestrator.merge.Merger: find_pr, check, merge, failed_jobs, failed_logs, base_run, rerun
+    merger: object                      # orchestrator.merge.Merger: find_pr, check, merge, failed_jobs/_logs, ci_failures, base_run, rerun
     gh: Callable                        # gh(*args) -> stdout, as Agamemnon
     git: Callable                       # git(cwd, *args, env=None, check=True) -> stdout (None when check=False fails)
     push: Callable                      # push(cwd, *refspecs): git push to the odysseus remote as Agent Odysseus
@@ -238,10 +238,14 @@ class Aga:
     def _ci_log(self, args):
         pr = self.open_pr()
         jobs = self.p.merger.failed_jobs(self.repo(), self.pr_head(pr))
-        logs = {run: self.p.merger.failed_logs(self.repo(), run, CI_LOG_LINES)
-                for run in sorted({j["run"] for j in jobs if j["run"]})}
-        return {"issue": self.number, "pr": pr["number"],
-                "jobs": [{"name": j["name"], "url": j["url"], "tail": logs.get(j["run"], {}).get(j["name"])}
+        runs = sorted({j["run"] for j in jobs if j["run"]})
+        logs = {run: self.p.merger.failed_logs(self.repo(), run, CI_LOG_LINES) for run in runs}
+        # the failing tests of the whole logs; none when they can't be read (the tail still shows the job's end)
+        found = self.p.merger.runs_failures(self.repo(), runs)
+        return {"issue": self.number, "pr": pr["number"], "failuresTotal": found["total"],
+                "jobs": [{"name": j["name"], "url": j["url"], "tail": logs.get(j["run"], {}).get(j["name"]),
+                          "failures": [{k: f[k] for k in ("step", "kind", "name", "detail")}
+                                       for f in found["failures"] if f["job"] == j["name"]]}
                          for j in jobs]}
 
     def _base_ci(self, args):

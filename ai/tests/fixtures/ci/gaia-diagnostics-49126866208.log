@@ -1,0 +1,11 @@
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	﻿2026-12-13T15:22:48.4680135Z ##[group]Run tools/quality/lint-php.sh logs/php-lint.log
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4680498Z [36;1mtools/quality/lint-php.sh logs/php-lint.log[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4680753Z [36;1mset +e[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4681325Z [36;1mphp tools/quality/deprecations-report.php --fail-on-gaia           logs/php-diagnostics-phpunit.log logs/php-diagnostics.log logs/php-lint.log > logs/php-diagnostics-report.md[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4681911Z [36;1mstatus=$?[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4682180Z [36;1mcat logs/php-diagnostics-report.md >> "$GITHUB_STEP_SUMMARY"[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4682480Z [36;1mexit $status[0m
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:22:48.4740323Z ##[endgroup]
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:23:28.0968113Z wrote 0 entries to logs/php-lint.log
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:23:28.1289652Z 1 PHP deprecations or warnings in Gaia code: the gate fails.
+API + PHPUnit	PHP diagnostics gate (no deprecation or warning in Gaia code)	2026-12-13T15:23:28.1399191Z ##[error]Process completed with exit code 1.

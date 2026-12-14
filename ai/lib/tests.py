@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import basebugs, baseline, branchflaky, flaky, results, testmap
+from .logpatterns import API_FAIL, EMBER_NOT_OK, EXAM_PREFIX, LINT_ERROR, NODE_NOT_OK, PHPUNIT_FAILURE
 from .common import (STATE_DIR, WORKSPACE, AiError, announce_checkout, base_branch, checkout_state_file, config,
                      git, kill_tree, p4m, repo_dir, require_matching_workspace, say)
 
@@ -146,7 +147,7 @@ def phpunit(src, slot=None):
     code, out, log = _run_logged(f"gaia-phpunit{_tag(src, slot)}", _p4m("test", "phpunit", *phpunit_args(src, slot)))
     summary = next((l.strip() for l in reversed(out.splitlines())
                     if l.startswith(("OK (", "Tests:", "FAILURES!", "ERRORS!"))), None) or no_summary(out)
-    failures = re.findall(r"^\d+\) (\S+)", out, flags=re.M)
+    failures = PHPUNIT_FAILURE.findall(out)
     ran, failed = parse_phpunit_counts(summary)
     php = re.search(r"runs PHP (\d[\d.]*)", out)
     return SuiteResult("phpunit", f"phpunit: {summary}" + (f" (PHP {php.group(1)})" if php else ""), failures, log, code, failed, ran)
@@ -259,13 +260,11 @@ def api(src, api_filter=None, prepare=True, slot=None):
     failed = sum(int(f) for _, f, _ in summaries) if summaries else None
     ran = sum(int(p) + int(f) for p, f, _ in summaries) if summaries else None
     return SuiteResult("api", "\n".join(lines) or f"api: {no_summary(out)}",
-                       re.findall(r"^FAIL (\S+)", out, flags=re.M), log, code, failed, ran)
+                       API_FAIL.findall(out), log, code, failed, ran)
 
 
 # "p4m: killed [oom|stopped|killed]: ...": printed by p4m test ember (installer/testenv.py KILLED_LINE)
 KILLED_MARKER = re.compile(r"^p4m: killed \[(\w+)\]:", re.M)
-# ember exam prefixes failure names with partition / browser; strip it so names match a plain run
-EXAM_PREFIX = re.compile(r"^(?:Exam Partition \d+ - )?(?:Browser Id \d+ - )?")
 KILLED_CAUSES = {"oom": "out of memory (limit: PROMETHEUS_TEST_MEMORY in p4m.env)",
                  "stopped": "the test container was stopped during the run",
                  "killed": "SIGKILL, not from the out-of-memory killer"}
@@ -293,9 +292,7 @@ def ember(src, qunit_filter=None):
         return SuiteResult("ember", f"ember: {conflict}; not a test result", [], log, code or 1)
     passed = _int(re.search(r"^# pass\s+(\d+)", out, flags=re.M))
     failed = _int(re.search(r"^# fail\s+(\d+)", out, flags=re.M))
-    # "not ok 340 Chrome 97.0 - [41 ms] - Integration | Component | role/card: it renders"
-    failures = [EXAM_PREFIX.sub("", m.strip())
-                for m in re.findall(r"^not ok \d+ .*? - (?:\[[^\]]*\] - )?(.*)$", out, flags=re.M)]
+    failures = [EXAM_PREFIX.sub("", m.strip()) for m in EMBER_NOT_OK.findall(out)]
     killed = KILLED_MARKER.search(out)
     if killed:
         # the partial results say nothing: never a pass, never matched against known failures
@@ -313,13 +310,10 @@ def ember(src, qunit_filter=None):
 
 # "== lint:js (exit 1)": header printed by p4m test lint before each script's output
 LINT_HEADER = re.compile(r"^== ([\w:-]+) \(exit (\d+)\)$")
-# "  12:3  error  message  rule" (ESLint stylish and ember-template-lint's default formatter)
-LINT_ERROR = re.compile(r"^\s+(\d+|-):(\d+|-)\s+error\s+(.*?)(?:\s{2,}(\S+))?\s*$")
 LINT_ROOT = "/prometheus/"
 LINT_PRUNE = "p4m test lint --prune"
 LINT_STYLES_FIX = "p4m test lint --styles"
-# node:test (test:lint-rules, test:lint-styles): "not ok 3 - name"; lint:styles: "  file: problem" lines
-NODE_NOT_OK = re.compile(r"^\s*not ok \d+ - (.*?)\s*$")
+# lint:styles: "  file: problem" lines
 STYLE_SCRIPT = "lint:styles"
 STYLE_NOISE = ("npm", ">", "lint:styles:")     # not problem lines: npm banners and the summary
 LINT_SHOWN = 5
