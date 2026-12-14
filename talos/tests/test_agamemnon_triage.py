@@ -186,6 +186,22 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(data["ci"], ci)
         self.assertEqual(data["pr"], 77)
 
+    def test_a_ci_failed_packet_lists_the_failing_test_found_far_above_the_tail(self):
+        # what `ai ci-failures` reads from prometheus run 49181752761 (ai/tests/test_cifailures.py), whose
+        # `not ok` is 5,700 lines above the end of the log
+        failure = {"job": "Build-and-Test", "step": "Run Ember test", "kind": "ember",
+                   "name": "Feature: Docs | History: Scenario: Versions are grouped by day with kind labels",
+                   "detail": "message: the first day labels\nactual: Yesterday\nexpected: Today,Yesterday"}
+        ci = {"head": "abc1234", "failedJobs": [{"name": "Build-and-Test", "url": "u"}], "reruns": 1,
+              "rerunAttempts": 1, "rerunErrors": 0, "lastRerunError": None, "failures": [failure],
+              "failuresTotal": 1}
+        self.triage().offer(5, triage.MERGE, None, "CI failed again after 1 re-run: Build-and-Test (u); failing: "
+                            + failure["name"], pr=77, ci=ci)
+        text = self.launched[0][0]
+        self.assertIn("type `ci_failed`", text)
+        data = json.loads(text.split("```json\n")[1].split("\n```")[0])
+        self.assertEqual(data["ci"]["failures"], [failure])
+
     def test_a_docker_read_that_fails_leaves_the_packet_without_it(self):
         t = self.triage()
         t.docker = mock.Mock(side_effect=OSError("boom"))

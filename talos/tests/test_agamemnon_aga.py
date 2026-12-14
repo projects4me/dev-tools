@@ -12,10 +12,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from lib.config import TalosError  # noqa: E402
 from lib import db, registry, sessions  # noqa: E402
 from lib.agamemnon import holds, journal, premise, tool, undo, verbs, wiring  # noqa: E402
 from lib.agamemnon.verbs import Refused  # noqa: E402
 from lib.orchestrator import state as store  # noqa: E402
+from lib.orchestrator.merge import Merger  # noqa: E402
 from lib.tracker import LinkRefused  # noqa: E402
 
 WORKER_ID, MY_ID, OWNER = "w1", "a1", "o1"
@@ -63,6 +65,7 @@ class FakeMerger:
         self.pr = {"number": 12, "merged": False}
         self.failed, self.reran, self.merged = [], [], []
         self.logs, self.base = {}, None
+        self.failures, self.failures_error = {}, None
         self.merge_result = {"state": "ok", "sha": "abc", "merged": "def"}
 
     def find_pr(self, repo, issue):
@@ -80,6 +83,13 @@ class FakeMerger:
 
     def failed_logs(self, repo, run, tail=150):
         return self.logs.get(run, {})
+
+    def ci_failures(self, repo, run):
+        if self.failures_error:
+            raise TalosError(self.failures_error)
+        return {"failures": self.failures.get(run, []), "total": len(self.failures.get(run, []))}
+
+    runs_failures = Merger.runs_failures
 
     def base_run(self, repo, run, base):
         return self.base
@@ -282,8 +292,22 @@ class VerbTest(AgaTest):
         self.merger.failed = [{"name": "tests", "url": "u", "run": "99"}]
         self.merger.logs = {"99": {"tests": "boom"}}
         out = self.aga("ci_failed", "ci-log")
-        self.assertEqual(out["jobs"], [{"name": "tests", "url": "u", "tail": "boom"}])
+        self.assertEqual(out["jobs"], [{"name": "tests", "url": "u", "tail": "boom", "failures": []}])
         self.assertEqual(journal.actions(), [])
+
+    def test_ci_log_lists_each_jobs_failing_tests_from_the_whole_log(self):
+        self.merger.failed = [{"name": "tests", "url": "u", "run": "99"}, {"name": "lint", "url": "v", "run": "99"}]
+        self.merger.logs = {"99": {"tests": "summary only", "lint": "ok"}}
+        self.merger.failures = {"99": [{"job": "tests", "step": "Run Ember test", "kind": "ember",
+                                        "name": "Unit | x: it works", "detail": "actual: 1\nexpected: 2"}]}
+        out = self.aga("ci_failed", "ci-log")
+        self.assertEqual(out["jobs"][0]["failures"], [{"step": "Run Ember test", "kind": "ember",
+                                                      "name": "Unit | x: it works", "detail": "actual: 1\nexpected: 2"}])
+        self.assertEqual(out["jobs"][1]["failures"], [])
+        self.assertEqual(out["failuresTotal"], 1)
+        self.merger.failures_error = "ai ci-failures: exit 1"
+        self.assertEqual(self.aga("ci_failed", "ci-log")["jobs"][0], {"name": "tests", "url": "u",
+                                                                    "tail": "summary only", "failures": []})
 
     def test_base_ci_compares_with_the_base_branch(self):
         self.merger.failed = [{"name": "tests", "url": "u", "run": "99"}]

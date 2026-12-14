@@ -36,7 +36,8 @@ VERBS = {v.name: v for v in (
     Verb("pr-diff", "read", READ, "the PR's committed changes against its base, optionally for one file or file:line "
          "(says whether the PR added that line)"),
     Verb("mergecheck", "read", READ, "the merge gate on the issue's PR"),
-    Verb("ci-log", "read", READ, "the failed CI jobs on the PR's head: name, URL and the tail of their log"),
+    Verb("ci-log", "read", READ, "the failed CI jobs on the PR's head: name, URL, the tail of their log and the "
+         "failing tests found in the whole log"),
     Verb("base-ci", "read", READ, "the latest completed CI run on the PR's base branch, and whether the PR's failed "
          "jobs fail there too"),
     Verb("workspace", "read", READ, "the workspace's branch, HEAD and git status"),

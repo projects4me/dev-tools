@@ -10,7 +10,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from lib.common import AiError, REPOS  # noqa: E402
-from lib import (apitester, context, cost, designreview, doctor, gaiadev, kb, look, mergegate,  # noqa: E402
+from lib import (apitester, cifailures, context, cost, designreview, doctor, gaiadev, kb, look, mergegate,  # noqa: E402
                  review, screen, ship, tests, workflow)
 
 
@@ -153,6 +153,13 @@ def build_parser():
              "nothing from people, no do-not-merge (ok/fail/pending, exit 0/1/2)")
     sp.add_argument("repo", choices=repos)
     sp.add_argument("pr", type=int)
+    sp.add_argument("--json", action="store_true")
+
+    sp = add("ci-failures", cifailures.cmd_ci_failures, "the failing tests of a failed GitHub Actions run, from its "
+             "whole --log-failed output: Testem/node not ok, PHPUnit, api-tester, PHP fatal, diagnostics gate and "
+             "lint errors, each with its job and step")
+    sp.add_argument("repo", choices=repos)
+    sp.add_argument("run", help="the workflow run id")
     sp.add_argument("--json", action="store_true")
 
     sp = add("merge", mergegate.cmd_merge, "run the merge gate, then approve and merge the PR as Agent Agamemnon")
