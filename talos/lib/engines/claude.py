@@ -1,0 +1,33 @@
+"""Claude Code (`claude -p`) as an Engine. It wraps the code where it already lives: runner.py (argv, transcript,
+usage), ideas/stream.py (streamed argv and events), policy.py (usage limits) and claude_cli.py (the binary).
+The modules are looked up at call time, so a test that patches e.g. runner.build_command still takes effect."""
+
+from .. import policy, runner
+from ..claude_cli import ClaudeCli
+from ..ideas import stream
+from .base import Engine
+
+
+class ClaudeEngine(Engine):
+    name = "claude"
+
+    def locate(self, configured=None):
+        return ClaudeCli(configured)
+
+    def command(self, binary, agent, model, session_id=None, **options):
+        return runner.build_command(binary, agent, model, session_id, **options)
+
+    def stream_command(self, binary, agent, model, system_prompt, **options):
+        return stream.build_command(binary, agent, model, system_prompt, **options)
+
+    def stream_events(self, raw):
+        return stream.events(raw)
+
+    def result(self, raw):
+        return raw         # `claude -p --output-format json` is already the shape policy.read_outcome reads
+
+    def usage(self, session_id, since):
+        return runner.usage_since(runner.transcript(session_id), since)
+
+    def read_limit(self, result, now):
+        return policy.read_limit(result, now)

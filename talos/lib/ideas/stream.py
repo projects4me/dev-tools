@@ -22,6 +22,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from .. import engines
 from ..config import LOG_DIR, WORKSPACE
 from .steps import describe
 
@@ -85,7 +86,8 @@ def events(raw):
 class Run:
     """One running `claude -p`. Iterate it for events; `stop()` ends it (and its children) from another thread."""
 
-    def __init__(self, cmd, prompt, env, label):
+    def __init__(self, cmd, prompt, env, label, parse=events):
+        self.parse = parse          # one output line (parsed JSON) -> progress events: the engine's stream_events
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log_path = LOG_DIR / f"{label}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
         # its own process group on Linux/macOS, so stop() can end the MCP server and Bash children with it
@@ -131,7 +133,7 @@ class Run:
                         raw = json.loads(line)
                     except ValueError:
                         continue
-                    for event in events(raw):
+                    for event in self.parse(raw):
                         got_result = got_result or event["type"] == "result"
                         yield event
             self.proc.wait()
@@ -144,12 +146,13 @@ class Run:
 
 
 class Launcher:
-    """Starts runs for one agent with fixed settings (CLI, MCP config, environment)."""
+    """Starts runs for one agent with fixed settings (engine, CLI, MCP config, environment)."""
 
-    def __init__(self, claude, agent, env, mcp=None):
+    def __init__(self, claude, agent, env, mcp=None, engine=None):
         self.claude, self.agent, self.env, self.mcp = claude, agent, env, mcp
+        self.engine = engine or engines.get()       # the agent's engine (setup.py); default Claude
 
     def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run", bare=False):
-        cmd = build_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
-                            session_id=session_id, new_session_id=new_session_id, bare=bare)
-        return Run(cmd, prompt, self.env, label)
+        cmd = self.engine.stream_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
+                                         session_id=session_id, new_session_id=new_session_id, bare=bare)
+        return Run(cmd, prompt, self.env, label, self.engine.stream_events)

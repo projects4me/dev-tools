@@ -5,7 +5,6 @@ import time
 import uuid
 from datetime import date, datetime
 
-from .. import runner
 from .. import runs as run_log
 from ..config import STATE_DIR, log
 from . import memory as agent_memory
@@ -176,7 +175,7 @@ class Conversation:
             log_path = getattr(run, "log_path", None)
             run_log.finish(run_id, ended.isoformat(timespec="seconds"), round((ended - started).total_seconds(), 1),
                            outcome, idea.get("title"), cost, (result or {}).get("cost"),
-                           runner.usage_since(runner.transcript(session or live_id), started),
+                           self.launcher.engine.usage(session or live_id, started),
                            log_path.name if log_path else None)
 
     def _render(self, idea, designed, problems):

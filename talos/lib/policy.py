@@ -169,10 +169,11 @@ def read_pr(result):
     return pr if pr > 0 else None
 
 
-def read_outcome(result, now=None):
+def read_outcome(result, now=None, limit=None):
     """(outcome, summary, comment, handoff, reset_at, reason) from a `claude -p --output-format json` result dict.
 
-    A usage or rate-limit stop is the outcome LIMITED, with the time it resets (or None).
+    A usage or rate-limit stop is the outcome LIMITED, with the time it resets (or None); `limit` is the run's
+    engine's read_limit (engines/), default Claude's (read_limit below).
 
     reason is the handback reason code for a stop that is not Claude's own outcome (turn_budget, cost_budget,
     talos_error, run_error), or the one a blocked run gave (WORKER_REASONS), else None; Claude's own needs_input
@@ -180,7 +181,7 @@ def read_outcome(result, now=None):
 
     Missing or malformed structured output counts as a failure, never as success.
     """
-    limited, reset_at = read_limit(result, now or datetime.now().astimezone())
+    limited, reset_at = (limit or read_limit)(result, now or datetime.now().astimezone())
     if limited:
         return LIMITED, "Claude usage or rate limit reached", "", "", reset_at, None
     if not isinstance(result, dict):

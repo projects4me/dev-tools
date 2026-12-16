@@ -65,6 +65,24 @@ class RegistryTest(unittest.TestCase):
             registry.load_agent(self.folder)
         self.assertIn("dispatch must be one of status, workflow", str(e.exception))
 
+    def test_the_engine_is_claude_unless_another_is_chosen(self):
+        self.overlay()
+        self.assertEqual(registry.load_agent(self.folder).engine, "claude")
+        self.overlay(engine="claude")
+        self.assertEqual(registry.load_agent(self.folder).engine, "claude")
+
+    def test_an_unknown_engine_fails_at_load(self):
+        self.overlay(engine="gpt")
+        with self.assertRaises(TalosError) as e:
+            registry.load_agent(self.folder)
+        self.assertIn("engine must be one of claude", str(e.exception))
+
+    def test_an_engine_that_is_not_a_name_fails_at_load(self):
+        self.overlay(engine=["claude"])
+        with self.assertRaises(TalosError) as e:
+            registry.load_agent(self.folder)
+        self.assertIn("engine must be one of claude", str(e.exception))
+
     def test_odysseus_run_policy(self):
         (self.local / "agent.local.json").write_text(json.dumps(
             {"acceptAssignmentsFrom": ["7"], "handoffTo": "7"}), encoding="utf-8")

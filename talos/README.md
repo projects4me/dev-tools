@@ -463,6 +463,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
+| `engine` | the coding-agent CLI its runs use (`lib/engines/`); only `claude` (the default, `claude -p`) for now. Issues, events and ideas agents; checked at load |
 
 **Live settings.** The settings marked **live** take effect while `talos run` is running (see
 [Parallel runs](#parallel-runs)); every other one is read at startup, and a change to it is logged once as
@@ -999,6 +1000,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/workflow_steps.py` | workflow Run agent steps: the user-scoped event, claim, the agent spec applied, run through the dispatcher, report |
 | `lib/record_runs.py` | Run agent steps on a record that isn't an issue: the record and its context block, the scratch folder, the per-record session, the outcome reported |
 | `lib/pr_handoff.py` | hands on a shipped PR by its milestone: `ai handoff` to the merger (auto-merge milestones) or the reviewer |
+| `lib/engines/` | the `Engine` interface the launch sites (dispatcher issue and record runs, events worker, ideas stream) use for the coding-agent CLI: argv, result, usage, limits, binary; `ClaudeEngine` wraps the `claude -p` code below |
 | `lib/runner.py` | builds and runs the `claude -p` command, keeps its output; the `Runner` interface and `LocalRunner` |
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |

@@ -63,6 +63,11 @@ class LoadTest(unittest.TestCase):
         with self.assertRaisesRegex(TalosError, "at least one event"):
             self.load(raw_agent(triggers={}))
 
+    def test_engine_is_checked_and_defaults_to_claude(self):
+        self.assertEqual(self.load(raw_agent()).engine, "claude")
+        with self.assertRaisesRegex(TalosError, "engine must be one of claude"):
+            self.load(raw_agent(engine="nope"))
+
     def test_needs_projects(self):
         with self.assertRaisesRegex(TalosError, "projects"):
             self.load(raw_agent(projects={}))

@@ -3,6 +3,7 @@
 The source is Gaia (ideas in Gaia, their events through Hermes) unless agent.json says `"ideaSource": "sim"`
 (dev-tools/sim's stand-ins, kept until the sim is retired)."""
 
+from .. import engines
 from ..config import STATE_DIR, TalosError, WORKSPACE
 from ..hermes import Listener
 from ..simbus import SimSource
@@ -110,7 +111,8 @@ def start(agent, cfg, claude):
             codes.update(tracker.project_codes())
         return codes
 
-    launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env))
+    launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
+                        engine=engines.for_agent(agent))
     kb = KbSync(sync_as(env), int(cfg.get("kbMaxAgeMinutes", 10)))
     memory = None if source(agent) == "sim" else MemoryStore(tracker.tool, agent.gaia_agent_id or agent.display_name,
                                                               agent.name)

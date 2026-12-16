@@ -5,7 +5,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 
-from . import agent_spec
+from . import agent_spec, engines
 from .pool import Limits
 from .config import AGENTS_DIR, DEV_TOOLS, LOCAL_DIR, TalosError, log
 
@@ -119,6 +119,7 @@ class Agent:
     max_parallel_by_model: dict = field(default_factory=lambda: {"opus": 1})   # model -> runs at once
     test_slots: int = 0                 # test slots to lease per run (0 = max_parallel; at most TEST_SLOTS in p4m.env)
     runner: dict = field(default_factory=dict)       # where runs execute: {} / {"type": "local"} or a container (container.py)
+    engine: str = engines.DEFAULT       # the coding-agent CLI its runs use (engines/: "claude")
     dispatch: str = "status"            # "status": works issues assigned to it by their status (actions);
                                         # "workflow": runs the Run agent steps Gaia's workflows send it (workflow_steps.py)
     extra: dict = field(default_factory=dict)
@@ -323,6 +324,14 @@ def load_gaia_template():
     return _issues_agent(GAIA_TEMPLATE.parent, GAIA_TEMPLATE, local, raw, "", {"default": ""}, "")
 
 
+def _engine(path, raw):
+    """The agent's `engine` setting, checked against the engines Talos has (default claude)."""
+    engine = raw.get("engine", engines.DEFAULT)
+    if not isinstance(engine, str) or engine not in engines.ENGINES:
+        raise TalosError(f"{path}: engine must be one of {', '.join(engines.ENGINES)}")
+    return engine
+
+
 def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
     """An issues agent from its merged settings (`raw`); `local` is the agent.local.json the reviewer comes from."""
     if not raw["acceptAssignmentsFrom"] or not raw["handoffTo"]:
@@ -384,6 +393,7 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
         max_parallel_by_model=limits.by_model,
         test_slots=limits.test_slots,
         runner=dict(runner),
+        engine=_engine(path, raw),
         dispatch=dispatch,
         extra={k: raw[k] for k in ("knowledgeMap", "ideaSource") if k in raw},
         hold_max_hours=float(raw.get("holdMaxHours", 72)),
@@ -526,7 +536,7 @@ def _load_events(folder, path, raw):
         reviewer_name=raw.get("reviewerName") or "your reviewer", enabled=raw.get("enabled", True),
         max_turns=int(raw.get("maxTurns", 0)), kind="events", triggers=prompts,
         builtin_tools=raw.get("builtinTools", ""), denied_tools=list(raw.get("deniedTools", [])),
-        limits_by_model=dict(raw.get("limitsByModel", {})),
+        limits_by_model=dict(raw.get("limitsByModel", {})), engine=_engine(path, raw),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()})
 
 
