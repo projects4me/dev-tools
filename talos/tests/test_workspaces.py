@@ -67,6 +67,17 @@ class WorkspacesTest(unittest.TestCase):
         self.assertEqual((self.root / ".runs" / ".gitignore").read_text(encoding="utf-8"), "*\n")
         self.assertEqual(workspaces.env(folder), {"P4M_WORKSPACE": str(folder)})
 
+    def test_agy_run_gets_agy_files_outside_the_repos_git_status(self):
+        folder = workspaces.ensure(self.root, self.tools, 1, "gaia", agy_servers={"gaia": {}})
+        for name in ("AGENTS.md", ".agents/mcp_config.json", ".agents/hooks.json"):
+            self.assertTrue((folder / name).is_file(), name)
+        self.assertEqual(git(folder / "gaia", "status", "--porcelain"), "")
+
+    def test_claude_run_gets_no_agy_files(self):
+        folder = self.ensure(1)
+        self.assertFalse((folder / "AGENTS.md").exists())
+        self.assertFalse((folder / ".agents").exists())
+
     def test_two_issues_in_one_repo_keep_their_own_branch_and_changes(self):
         one, two = self.ensure(1), self.ensure(2)
         (one / "gaia" / "README.md").write_text("one", encoding="utf-8")

@@ -21,16 +21,22 @@ def mnemosyne_settings(gaia_env=None, env=None):
     return found if found.get("MNEMOSYNE_URL") else {}
 
 
-def mcp_config(path, gaia_env=None, env=None):
-    """The agent's own MCP config: only the gaia server (plus the mnemosyne bridge when MNEMOSYNE_URL is set for
-    the agent, see mnemosyne_settings) from this copy of dev-tools (--strict-mcp-config), so nothing else the
-    engineer registered is loaded and a dev-tools branch being worked doesn't change the server under a running
-    agent. The servers inherit the agent's GAIA_* environment, so the bridge uses its token (file)."""
+def mcp_servers(gaia_env=None, env=None):
+    """The servers of the agent's MCP config: gaia, plus the mnemosyne bridge when MNEMOSYNE_URL is set for it."""
     servers = {"gaia": {"type": "stdio", "command": sys.executable, "args": [str(GAIA_MCP / "server.py")]}}
     settings = mnemosyne_settings(gaia_env, env)
     if settings:
         servers["mnemosyne"] = {"type": "stdio", "command": sys.executable,
                                 "args": [str(MNEMOSYNE_MCP / "server.py")], "env": settings}
+    return servers
+
+
+def mcp_config(path, gaia_env=None, env=None):
+    """The agent's own MCP config: only the gaia server (plus the mnemosyne bridge when MNEMOSYNE_URL is set for
+    the agent, see mnemosyne_settings) from this copy of dev-tools (--strict-mcp-config), so nothing else the
+    engineer registered is loaded and a dev-tools branch being worked doesn't change the server under a running
+    agent. The servers inherit the agent's GAIA_* environment, so the bridge uses its token (file)."""
+    servers = mcp_servers(gaia_env, env)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
     return path

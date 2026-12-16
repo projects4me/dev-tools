@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import agy_workspace
+
 RUNS_DIR = ".runs"
 # the same name as ai/lib/common.py RUNTIME_NAME
 RUNTIME_NAME = ".dev-tools-runtime"     # where the `ai` wrapper looks for the tooling (installer/runtime.py)
@@ -106,12 +108,14 @@ def unlink(p):
         os.unlink(p)
 
 
-def ensure(root, tools, issue, repo):
+def ensure(root, tools, issue, repo, agy_servers=None):
     """Create the issue's workspace if needed (idempotent) and return its path.
 
     root: the workspace (holds the repos); tools: the dev-tools copy Talos runs from (the runtime copy).
     The worktree is made on claude-issue-N: an existing branch is reused, a new one starts at origin/<base>.
     git refuses a branch checked out in another worktree, which keeps two runs off one branch.
+    agy_servers: the MCP servers of an agy run (mcp.mcp_servers), which also gets agy's files (agy_workspace.py);
+    None for a Claude run, whose workspace is unchanged.
     """
     root, tools = Path(root), Path(tools)
     folder = path(root, issue)
@@ -127,11 +131,11 @@ def ensure(root, tools, issue, repo):
     if not (folder / name / ".git").exists():
         _add_worktree(root / name, folder / name, issue, base_branch(repo))
     follow_remote(folder / name, issue)
-    _share(root, tools, folder, name)
+    _share(root, tools, folder, name, agy_servers)
     return folder
 
 
-def _share(root, tools, folder, name):
+def _share(root, tools, folder, name, agy_servers=None):
     """Link the tooling and the shared folders into the workspace folder and copy the shared files."""
     # The `ai` wrapper hands over to <its folder>/../../.dev-tools-runtime when that exists, so this link sends
     # the run's `dev-tools/ai/ai` to the tooling Talos runs from, also when dev-tools/ is the issue's worktree.
@@ -144,6 +148,8 @@ def _share(root, tools, folder, name):
     for file_name in SHARED:
         if (root / file_name).exists():
             shutil.copyfile(root / file_name, folder / file_name)
+    if agy_servers is not None:
+        agy_workspace.prepare(root, folder, tools, agy_servers)
 
 
 def base_checkout(root, tools, issue, repo):
