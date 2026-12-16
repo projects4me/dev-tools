@@ -6,6 +6,10 @@ class Engine:
     Runner, then reads the run back through `result`, `usage` and `read_limit`; Talos finds the binary at start with
     `locate`. The result dict is the one policy.read_outcome reads (the `claude -p --output-format json` shape)."""
     name = ""
+    config_key = ""             # config.json key naming its binary (e.g. claudeBin)
+    kinds = ("issues", "ideas", "events")   # the agent kinds (registry.py) it can run
+    local_only = False          # True = runs on this machine only (no container runner)
+    names_sessions = False      # True = the CLI names a new session itself (Talos can't give it new_session_id)
 
     def locate(self, configured=None):
         """The binary to launch, as an object `os.fspath()` turns into its path now (configured = the config's
@@ -16,6 +20,27 @@ class Engine:
         """The argv of a run to a structured outcome, resuming `session_id` (None = a new session); the prompt goes on
         stdin. `options` are runner.build_command's."""
         raise NotImplementedError
+
+    def model(self, name):
+        """The model the run uses for the agent's `name` (one of its model settings)."""
+        return name
+
+    def owns_model(self, name):
+        """True when `name` (a run's model, as stored) is one only this engine runs (engines.owner)."""
+        return False
+
+    def describe_limits(self, limits):
+        """The run's limits as the dispatcher's log line says them."""
+        return limits.describe()
+
+    def launch(self, binary, agent, limits, session_id=None, on_session=None):
+        """How runner.run starts and reads this CLI (a runner.Launch), or None for claude -p's way. `on_session(id)`
+        is called once the run's session id is known, for a CLI that can't be given one up front."""
+        return None
+
+    def check(self, binary):
+        """What `talos check` reports for the binary (e.g. its sign-in); raises when it can't run."""
+        return str(binary)
 
     def stream_command(self, binary, agent, model, system_prompt, **options):
         """The argv of a streamed (ideas agent) run; `options` are ideas.stream.build_command's."""
@@ -31,6 +56,14 @@ class Engine:
 
     def usage(self, session_id, since):
         """Token stats (runner.usage_since's keys) of what the session added at or after `since`."""
+        raise NotImplementedError
+
+    def transcript(self, session_id):
+        """The session's live transcript file, or None."""
+        raise NotImplementedError
+
+    def recent_steps(self, path, count=10):
+        """The transcript's last tool calls and messages, one short line each."""
         raise NotImplementedError
 
     def read_limit(self, result, now):

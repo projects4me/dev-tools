@@ -3,6 +3,7 @@
 import html
 import json
 import queue
+import shlex
 import threading
 import time
 import uuid
@@ -51,10 +52,13 @@ class Dispatcher:
     slot."""
 
     def __init__(self, agent, tracker, claude, dry_run=False, mcp=None, collector=None, merge_route=None,
-                 docker_free=None, idle_free=None, docker_pause=None, docker_resume=None, repo_settings=None):
+                 docker_free=None, idle_free=None, docker_pause=None, docker_resume=None, repo_settings=None,
+                 binaries=None, engine=None):
         self.agent = agent
         self.tracker = tracker
         self.claude = claude
+        self.binaries = binaries or engines.Binaries({}, claude)    # engine -> its binary (claudeBin, agyBin)
+        self.engine_name = engine           # every run on this engine (`talos dispatch --engine`); None = the agent's
         self.dry_run = dry_run
         self.repo_settings = repo_settings or {}    # config `repoSettings`: repo -> extra Claude settings
         self.mcp = mcp          # the agent's MCP config file (mcp.mcp_config)
@@ -328,8 +332,7 @@ class Dispatcher:
         """Prepare the workspace and run the action."""
         state = sessions.get(self.agent.name, number)
         session_id, why = policy.resume_session(action, state, _now(), self.agent.resume_max_idle_minutes)
-        if session_id and not self.runner.resumable:
-            session_id, why = None, "new session (the runner keeps no sessions)"
+        session_id, why = self._resumable(self.agent, state, session_id, why)
         catch_up = action.resume and bool(state.get("session_id")) and not session_id
         model = policy.choose_model(self.agent, issue, escalated=bool(state.get("escalated")))
         prompt = policy.render_prompt(action, issue, decision.repo, catch_up=catch_up,
@@ -342,8 +345,7 @@ class Dispatcher:
         state = sessions.get(self.agent.name, issue["number"])
         session_id, why = policy.resume_session(Action(prompt, resume=resume), state, _now(),
                                                 self.agent.resume_max_idle_minutes)
-        if session_id and not self.runner.resumable:
-            session_id, why = None, "new session (the runner keeps no sessions)"
+        session_id, why = self._resumable(step.agent, state, session_id, why)
         if resume and state.get("session_id") and not session_id:
             prompt += policy.CATCH_UP.format(issue=issue["number"], repo=repo)
         model = model or policy.choose_model(step.agent, issue, escalated=bool(state.get("escalated")))
@@ -359,18 +361,21 @@ class Dispatcher:
                                                 self.agent.resume_max_idle_minutes)
         if not session_id:                  # a resumed session has the context already
             prompt = record_runs.with_context(prompt, record)
-        model = model or agent.model_default
+        engine = self._engine(agent)
+        model = engine.model(model or agent.model_default)
         live_id = session_id or str(uuid.uuid4())
         limits = policy.run_limits(agent, model)
         if step.max_turns:
             limits = limits._replace(max_turns=step.max_turns)
-        engine = engines.for_agent(agent)
-        cmd = engine.command(self.runner.claude_bin(self.claude), agent, model, session_id,
+        binary = self.runner.claude_bin(self.binaries(engine))
+        cmd = engine.command(binary, agent, model, session_id,
                              new_session_id=None if session_id else live_id, limits=limits, mcp=self.mcp,
                              guard=_runtime_copy())
-        log(f"{record.key} on {model} ({why}; {limits.describe()})", self.agent.name)
+        launch = engine.launch(binary, agent, limits, session_id)
+        log(f"{record.key} on {model} ({why}; {engine.describe_limits(limits)})", self.agent.name)
         if self.dry_run:
-            log(f"{record.key} dry run, not starting Claude: {prompt}", self.agent.name)
+            log(f"{record.key} dry run, not starting {engine.name}: {shlex.join(cmd)}", self.agent.name)
+            log(f"{record.key} dry run prompt: {prompt}", self.agent.name)
             return "dry_run"
 
         lease = self._gate.acquire(record.key, None, model)     # the agent's caps; no repo, so no test slot
@@ -380,7 +385,8 @@ class Dispatcher:
                                    _iso(started))
             try:
                 result, log_path = runner.run(cmd, {**self.tracker.child_env(), **self.agent.env}, self.agent.name,
-                                              record.slug, prompt, cwd=record_runs.folder(self.agent.name, record))
+                                              record.slug, prompt, cwd=record_runs.folder(self.agent.name, record),
+                                              **({"launch": launch} if launch else {}))
             except Exception as e:  # e.g. the Claude binary vanished: close the run and report it failed
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
         finally:
@@ -410,6 +416,22 @@ class Dispatcher:
         step.summary = summary
         step.outcome, step.comment = record_runs.report(outcome, summary, comment)
         return outcome
+
+    def _resumable(self, agent, state, session_id, why):
+        """(session id, why) with the session dropped when the runner keeps none or another engine made it (a run
+        switched with --engine): neither CLI can resume the other's session."""
+        if not session_id:
+            return session_id, why
+        if not self.runner.resumable:
+            return None, "new session (the runner keeps no sessions)"
+        made_by, engine = engines.owner(state.get("last_model")), self._engine(agent).name
+        if made_by != engine:
+            return None, f"new session (the previous one is {made_by}'s, this run is {engine})"
+        return session_id, why
+
+    def _engine(self, agent):
+        """The engine of a run by `agent`: the one this dispatcher was told to use, else the agent's."""
+        return engines.get(self.engine_name) if self.engine_name else engines.for_agent(agent)
 
     def _start(self, issue, repo, prompt, model, session_id, why, step=None):
         """Prepare the issue's workspace (and a Prometheus checkout's test deps), add the Gaia pack to a fresh session's
@@ -473,28 +495,38 @@ class Dispatcher:
         left = policy.iterations_left(agent, done_runs)
         if left == 0:
             return self._iteration_limit(number, done_runs, step)
+        engine = self._engine(agent)
+        requested, model = model, engine.model(model)   # caps are keyed by the agent's model settings
         live_id = session_id or str(uuid.uuid4())
-        limits = policy.run_limits(agent, model)
+        limits = policy.run_limits(agent, requested)
         if step and step.max_turns:
             limits = limits._replace(max_turns=step.max_turns)
         guard = self.runner.runtime_guard(_runtime_copy())   # the copy the hook and the post-run check guard
-        engine = engines.for_agent(agent)
-        cmd = engine.command(self.runner.claude_bin(self.claude), agent, model, session_id,
+        binary = self.runner.claude_bin(self.binaries(engine))
+        cmd = engine.command(binary, agent, model, session_id,
                              new_session_id=None if session_id else live_id, limits=limits,
                              mcp=self.runner.mcp_config(self.mcp),
                              memory=self.runner.memory_dir(memory.folder(WORKSPACE)),
                              guard=guard, extra_settings=self.repo_settings.get(repo) if repo else None)
+        announced = {}
+
+        def on_session(found):              # talos status follows the run by this id
+            announced["id"] = found
+            sessions.update(self.agent.name, number, live_session_id=found)
+
+        launch = engine.launch(binary, agent, limits, session_id, on_session=on_session)
         mode = why or (f"resume {session_id[:8]}" if session_id else "new session")
         if not session_id:
             mode += f", session {live_id[:8]}"
         limit = f"{done_runs + 1}/{agent.max_iterations}" if left is not None else f"{done_runs + 1}"
-        log(f"#{number} iteration {limit} on {model} ({mode}; {limits.describe()}; status '{issue['status']}', "
-            f"complexity {issue.get('complexity') or 'not set'})", self.agent.name)
+        log(f"#{number} iteration {limit} on {model} ({mode}; {engine.describe_limits(limits)}; status "
+            f"'{issue['status']}', complexity {issue.get('complexity') or 'not set'})", self.agent.name)
         if self.dry_run:
-            log(f"#{number} dry run, not starting Claude: {prompt}", self.agent.name)
+            log(f"#{number} dry run, not starting {engine.name}: {shlex.join(cmd)}", self.agent.name)
+            log(f"#{number} dry run prompt: {prompt}", self.agent.name)
             return "dry_run"
 
-        lease = self._gate.acquire(number, repo, model)      # waits for the caps and a free test slot
+        lease = self._gate.acquire(number, repo, requested)  # waits for the caps and a free test slot
         try:                                                  # the lease is released even if the bookkeeping raises
             started = _now()
             run_id = run_log.start(self.agent.name, number, done_runs + 1, model, live_id, bool(session_id),
@@ -508,14 +540,17 @@ class Dispatcher:
                 env = {**self.tracker.child_env(), **self.agent.env}
                 if lease.slot:
                     env["P4M_TEST_SLOT"] = str(lease.slot)        # `ai test` runs gaia suites in this slot
-                result, log_path = self.runner.execute(runner.Job(self.agent.name, number, repo, cmd, env, prompt))
+                result, log_path = self.runner.execute(runner.Job(self.agent.name, number, repo, cmd, env, prompt,
+                                                                  launch))
             except Exception as e:  # e.g. the Claude binary or Docker vanished, or no worktree; close the run, hand off
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
         finally:
             self._gate.release(lease)
-        result = engine.result(result)
+        result = engine.result(result) or {}
         ended = _now()
-        new_session = result.get("session_id") or live_id
+        # an engine that names its own sessions never saw live_id: keep the session it announced, or the old one
+        new_session = result.get("session_id") or announced.get("id") or (
+            session_id if engine.names_sessions else live_id)
         reported = result.get("total_cost_usd")
         previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
         cost = run_log.incremental_cost(reported, previous, bool(session_id))
@@ -547,7 +582,7 @@ class Dispatcher:
             self._pause_for_limit(number, reset_at)
             return policy.LIMITED
 
-        if outcome == "escalate" and model != self.agent.model_escalate and not escalated:
+        if outcome == "escalate" and model != engine.model(self.agent.model_escalate) and not escalated:
             sessions.update(self.agent.name, number, escalated=True)
             reason = comment or summary
             self._comment(number, f"{self.agent.display_name}: escalating to {self.agent.model_escalate}", reason)
@@ -564,7 +599,7 @@ class Dispatcher:
         if outcome == "ready_to_ship" and self.agent.ship_prompt and repo and not shipping:
             # Ship in a fresh session: the implementing session's context would be re-read on every ship call.
             log(f"#{number} ready to ship, starting a fresh ship session", self.agent.name)
-            return self._run(issue, policy.render_ship_prompt(self.agent, issue, repo, handoff), model, None,
+            return self._run(issue, policy.render_ship_prompt(self.agent, issue, repo, handoff), requested, None,
                              escalated=escalated, why="fresh ship session", repo=repo, shipping=True, step=step)
         if outcome == "ready_to_ship":
             outcome = "failed"

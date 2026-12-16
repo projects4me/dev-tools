@@ -324,12 +324,22 @@ def load_gaia_template():
     return _issues_agent(GAIA_TEMPLATE.parent, GAIA_TEMPLATE, local, raw, "", {"default": ""}, "")
 
 
-def _engine(path, raw):
-    """The agent's `engine` setting, checked against the engines Talos has (default claude)."""
+def _engine(path, raw, kind):
+    """The agent's `engine` setting, checked against the engines Talos has (default claude), the agent kinds it can
+    run and its runner."""
     engine = raw.get("engine", engines.DEFAULT)
     if not isinstance(engine, str) or engine not in engines.ENGINES:
         raise TalosError(f"{path}: engine must be one of {', '.join(engines.ENGINES)}")
+    check_engine(path, engines.get(engine), kind, raw.get("runner"))
     return engine
+
+
+def check_engine(where, engine, kind, runner):
+    """Raise when `engine` can't run an agent of `kind` on `runner` (agent.json `runner`)."""
+    if kind not in engine.kinds:
+        raise TalosError(f"{where}: the {engine.name} engine runs {', '.join(engine.kinds)} agents, not {kind}")
+    if engine.local_only and (runner or {}).get("type", "local") != "local":
+        raise TalosError(f"{where}: the {engine.name} engine runs on this machine only (runner type local)")
 
 
 def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
@@ -393,7 +403,7 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
         max_parallel_by_model=limits.by_model,
         test_slots=limits.test_slots,
         runner=dict(runner),
-        engine=_engine(path, raw),
+        engine=_engine(path, raw, kind),
         dispatch=dispatch,
         extra={k: raw[k] for k in ("knowledgeMap", "ideaSource") if k in raw},
         hold_max_hours=float(raw.get("holdMaxHours", 72)),
@@ -536,7 +546,7 @@ def _load_events(folder, path, raw):
         reviewer_name=raw.get("reviewerName") or "your reviewer", enabled=raw.get("enabled", True),
         max_turns=int(raw.get("maxTurns", 0)), kind="events", triggers=prompts,
         builtin_tools=raw.get("builtinTools", ""), denied_tools=list(raw.get("deniedTools", [])),
-        limits_by_model=dict(raw.get("limitsByModel", {})), engine=_engine(path, raw),
+        limits_by_model=dict(raw.get("limitsByModel", {})), engine=_engine(path, raw, "events"),
         env={str(k): str(v) for k, v in raw.get("env", {}).items()})
 
 

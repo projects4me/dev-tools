@@ -16,11 +16,11 @@ Agents come in two kinds (`kind` in agent.json): **issues** (the default; Odysse
 ## Run
 
 ```bash
-dev-tools/talos/talos check                    # Claude CLI, node + socket.io-client, Hermes, agent sign-in
+dev-tools/talos/talos check                    # Claude CLI (and agy when used), node + socket.io-client, Hermes, agent sign-in
 dev-tools/talos/talos agents                   # the registry, with Gaia user and project ids resolved
 dev-tools/talos/talos enroll                   # register Talos in Gaia as a runtime service client (once per machine)
 dev-tools/talos/talos run [--dry-run]          # listen until Ctrl+C (Windows: talos.cmd)
-dev-tools/talos/talos dispatch odysseus 3714 [--dry-run]   # work one issue now, as if just assigned
+dev-tools/talos/talos dispatch odysseus 3714 [--dry-run] [--engine agy]   # work one issue now, as if just assigned
 dev-tools/talos/talos status [--steps 20]                  # what is running now (issues, idea turns) + the latest steps
 dev-tools/talos/talos restart --when-idle [--update-runtime]  # drain, then restart (see "Restart when idle")
 dev-tools/talos/talos restart --cancel                     # end a drain without restarting
@@ -463,7 +463,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
-| `engine` | the coding-agent CLI its runs use (`lib/engines/`); only `claude` (the default, `claude -p`) for now. Issues, events and ideas agents; checked at load |
+| `engine` | the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run |
 
 **Live settings.** The settings marked **live** take effect while `talos run` is running (see
 [Parallel runs](#parallel-runs)); every other one is read at startup, and a change to it is logged once as
@@ -473,7 +473,42 @@ their events), and an env file with its `GAIA_*` credentials.
 `reconnectSeconds`. `config.local.json` (git-ignored) overrides any of them per engineer.
 Talos finds the CLI at startup. When an empty `claudeBin` found a binary that is later removed (a VS Code
 extension update deletes the old folder), the next launch finds it again and logs the switch once
-(`lib/claude_cli.py`); a configured `claudeBin` is never replaced.
+(`lib/claude_cli.py`); a configured `claudeBin` is never replaced. `agyBin` names the Antigravity CLI the same way
+(empty = PATH); it is looked up the first time an agy run needs it, so a machine without agy fails only agy runs.
+
+### The agy engine (Google Antigravity)
+
+`lib/engines/agy.py` runs an issues agent's issue and record runs with `agy -p` (a Gemini Team subscription) instead
+of `claude -p`, on this machine only; agent.json `engine: "agy"` or `talos dispatch <agent> N --engine agy` picks it,
+and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differences from Claude (recorded in
+`tests/fixtures/agy/README.md`):
+
+- **Prompt:** one stream-json message on stdin (`-p= --input-format stream-json`). agy has no system-prompt flag, so
+  the role prompt leads a new conversation's prompt.
+- **Model:** a `gemini-*` model setting is passed as it is; a Claude model name (a run switched with `--engine`)
+  becomes `gemini-4-neon-high`, agy's default.
+- **Session:** `--conversation <id>` resumes. A new conversation's id comes in the stream's `init` event and is stored
+  as the run's live session at once, so `talos status` shows the run's agy transcript
+  (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), which also gives the run's
+  token stats. A run that ends before `init` keeps the issue's previous session. A session is resumed only by the
+  engine that made it (told by the stored model), so switching an issue with `--engine` starts a new session.
+- **Limits:** agy has no turn or cost cap. The turn cap becomes `--print-timeout` (one minute per turn, 240 minutes
+  without a cap; a stop there hands back like a turn-budget stop), and the process is killed 5 minutes after that.
+  The turn cap and `maxParallelByModel` are looked up by the agent's model setting (e.g. `opus`); the budget cap doesn't
+  apply, and the run's log line says so. agy reports no cost. An `escalate` outcome on a model that maps to the same
+  agy model becomes `needs_input`.
+- **Sign-in:** agy reads its token file only in an SSH session, else it waits forever for a sign-in. The run gets
+  `SSH_CONNECTION`, and `agy login --status` must pass before it starts (else the run fails as not ready).
+  `talos check` reports agy found and signed in when an agent uses it or `agyBin` is set.
+- **Permissions:** `allowedTools`/`deniedTools` become `--settings` rules: `Bash(<prefix>:*)` → `command(<prefix>)`,
+  `mcp__<server>[__<tool>]` → `mcp(<server>/<tool or *>)`, `WebFetch` → `read_url`; Edit/Write (or permission mode
+  `auto`/`acceptEdits`) → `--mode accept-edits`; reads need no rule. A `deniedTools` entry with no agy rule (e.g.
+  `Edit`, `WebSearch`) fails the run as not ready, because agy would allow it. A tool agy denied (`denied_actions`, or
+  its stderr notice) makes the run `blocked` unless it still ended with a structured outcome.
+- **Limits of the account:** a quota or rate-limit error (`AGY_ERROR` status `RESOURCE_EXHAUSTED` or a quota/rate
+  reason) pauses the agent like a Claude usage limit; agy gives no reset time for a business account, so it backs off.
+- Not yet: the workspace's `.agents/` files (MCP servers, the runtime guard hook, skills) and a per-run `HOME`
+  (adt-5831); the MCP config, memory folder, guard and `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
 act only on the issues *its* engineer assigns. `agents/<name>/agent.local.json` (git-ignored, written by

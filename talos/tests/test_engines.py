@@ -32,6 +32,9 @@ class FakeEngine(engines.Engine):
     def __init__(self):
         self.calls = []
 
+    def locate(self, configured=None):
+        return configured or "fake-bin"
+
     def command(self, binary, agent, model, session_id=None, **options):
         self.calls.append(("command", binary, model, session_id, options))
         return ["fake", "--model", model]
@@ -156,7 +159,7 @@ class DispatcherEngineTest(unittest.TestCase):
         self.assertEqual(outcome, "done")
         self.assertEqual(self.cmds[0][0], "fake")
         command = self.engine.calls[0]
-        self.assertEqual((command[0], command[1], command[3]), ("command", "claude", None))
+        self.assertEqual((command[0], command[1], command[3]), ("command", "fake-bin", None))   # its own binary
         self.assertIn("new_session_id", command[4])
         self.assertEqual(self.engine.kinds(), ["command", "result", "usage", "read_limit"])
         self.assertEqual(self.engine.calls[2], ("usage", "fake-s"))       # the normalised result's session

@@ -32,7 +32,7 @@ from lib.orchestrator import setup as orchestrator_setup
 from lib.orchestrator import state as orchestrator_state
 from lib.hermes import Listener
 from lib.mcp import mcp_config
-from lib.registry import load_agents, load_gaia_template
+from lib.registry import check_engine, load_agents, load_gaia_template
 from lib.pool import LeaseFile
 from lib.tracker import Tracker
 
@@ -147,7 +147,7 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
                             collector=lambda issue: gc_workspaces(only=issue), merge_route=merge_route,
                             docker_free=lambda: free_docker(agent, tracker), idle_free=lambda: free_idle(agent),
                             docker_pause=lambda: pause_heaviest(agent), docker_resume=lambda names: unpause(agent, names),
-                            repo_settings=cfg.get("repoSettings"))
+                            repo_settings=cfg.get("repoSettings"), binaries=engines.Binaries(cfg, claude))
     hermes = (cfg["hermesUrl"], cfg.get("nodeBin", "node"), cfg.get("reconnectSeconds", 10))
     steps = None
     if agent.dispatch == "workflow":    # Gaia's workflows say what to run: no assignments, only Run agent steps
@@ -278,11 +278,15 @@ def cmd_dispatch(args):
     agent = load_agents(args.agent)[0]
     if agent.kind != "issues":
         raise TalosError(f"'{agent.name}' is a {agent.kind} agent; dispatch works issues agents only")
+    if args.engine:
+        check_engine(f"--engine {args.engine}", engines.get(args.engine), agent.kind, agent.runner)
     db.import_legacy()
     tracker = Tracker(agent)
-    dispatcher = Dispatcher(agent, tracker, engines.get().locate(cfg.get("claudeBin")), dry_run=args.dry_run,
+    claude = engines.get().locate(cfg.get("claudeBin"))
+    dispatcher = Dispatcher(agent, tracker, claude, dry_run=args.dry_run,
                             mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
-                            repo_settings=cfg.get("repoSettings"))
+                            repo_settings=cfg.get("repoSettings"), binaries=engines.Binaries(cfg, claude),
+                            engine=args.engine)
     outcome = dispatcher.handle(args.issue)
     print(outcome or "skipped")
     return 0
@@ -337,7 +341,7 @@ def cmd_status(args):
     for r in ideas:   # an ideas agent's turn (Agent Nestor answering in an idea's conversation)
         print(f"RUNNING  {r['agent']} idea {r['issue']} \"{r.get('summary') or ''}\"  on {r.get('model')}"
               f"  since {r.get('started_at') or '?'}")
-        _print_live(runner.transcript(r.get("session_id")), args.steps)
+        _print_live(*engines.live_transcript(r.get("session_id")), args.steps)
     line = drain.status_line(drain.read_request(STATE_DIR), drain.read_state(STATE_DIR),
                              filelock.is_held(STATE_DIR / RUN_LOCK))
     if line:
@@ -354,7 +358,10 @@ def cmd_status(args):
         where = f"  repo {lease['repo'] or '-'}  slot {lease['slot'] or '-'}" if lease else ""
         print(f"RUNNING  {agent} #{issue}  on {entry.get('last_model')}  iteration {entry.get('runs')}"
               f"  since {entry.get('started_at') or '?'}{where}")
-        _print_live(runner.transcript(entry.get("live_session_id")) or runner.transcript_for_issue(issue), args.steps)
+        engine, path = engines.live_transcript(entry.get("live_session_id"))
+        if not path:
+            engine, path = engines.get(), runner.transcript_for_issue(issue)
+        _print_live(engine, path, args.steps)
     for name, st in orchestrator_state.all_states().items():
         state = (f"PAUSED ({st.get('pause_reason') or '-'}, since {st.get('paused_at') or '?'})"
                  if st.get("paused") else "active")
@@ -411,13 +418,13 @@ def _print_incidents():
               f"on {i.get('model') or '-'}  since {i.get('opened_at') or '?'}")
 
 
-def _print_live(path, steps):
-    """A running session's transcript and its latest steps."""
+def _print_live(engine, path, steps):
+    """A running session's transcript (read by its engine) and its latest steps."""
     if not path:
         print("  transcript not found yet")
         return
     print(f"  transcript {path}  (last write {time.strftime('%H:%M:%S', time.localtime(path.stat().st_mtime))})")
-    for step in runner.recent_steps(path, steps):
+    for step in engine.recent_steps(path, steps):
         print(f"  {step}")
 
 
@@ -650,6 +657,12 @@ def cmd_check(args):
             print(f"FAIL  {name}: {e}")
 
     report("claude", lambda: claude_bin(cfg.get("claudeBin")))
+    agents = load_agents(args.agent)
+    others = ({a.engine for a in agents}
+              | {name for name, cls in engines.ENGINES.items() if cfg.get(cls.config_key)}) - {engines.DEFAULT}
+    for name in sorted(others):     # an engine is checked once an agent uses it or its binary is configured
+        engine = engines.get(name)
+        report(name, lambda e=engine: e.check(e.locate(cfg.get(e.config_key))))
     report("node", lambda: subprocess.run([cfg.get("nodeBin", "node"), "--use-system-ca", "-e",
                                            "require('socket.io-client');console.log(process.version)"],
                                           cwd=TALOS_DIR, capture_output=True, text=True, check=True).stdout.strip())
@@ -660,7 +673,6 @@ def cmd_check(args):
                                     context=ssl.create_default_context()) as r:
             return json.loads(r.read()).get("ok")
     report("hermes", hermes)
-    agents = load_agents(args.agent)
     if any(a.kind == "ideas" and ideas_setup.source(a) == "sim" for a in agents):
         def sim():
             url = ideas_setup.sim_settings(cfg)["url"].rstrip("/")
@@ -705,6 +717,8 @@ def build_parser():
     sp.add_argument("agent")
     sp.add_argument("issue", type=int)
     sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--engine", choices=sorted(engines.ENGINES),
+                    help="run on this engine instead of the agent's (agent.json engine)")
     sp.set_defaults(func=cmd_dispatch)
 
     sp = sub.add_parser("idea-replay", help="replay an idea turn headless: a copy of the knowledge map, no Gaia "

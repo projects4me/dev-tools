@@ -7,10 +7,13 @@ sees the interface."""
 import glob
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Callable, Optional
 from datetime import datetime
 from pathlib import Path
 
@@ -170,15 +173,30 @@ def recent_steps(path, count=10):
 
 
 @dataclass
+class Launch:
+    """How `run` starts and reads an engine's CLI when it differs from `claude -p` (engines/): what goes on stdin, extra
+    environment, how the output becomes the raw result, a hook for each stdout line while it runs, a time limit
+    after which the process tree is killed, and a check that must pass before it starts."""
+    stdin: Optional[Callable] = None        # prompt -> text on stdin (None = the prompt as it is)
+    env: dict = field(default_factory=dict)
+    read: Optional[Callable] = None         # (stdout, stderr, returncode) -> raw result (None = read_result)
+    on_line: Optional[Callable] = None      # one stdout line, as the run prints it
+    timeout: Optional[float] = None         # seconds (None = no limit)
+    preflight: Optional[Callable] = None    # env -> None when the CLI can run, else why not
+
+
+@dataclass
 class Job:
     """One Claude run: the `claude -p` argv (build_command), its environment (this process's, the agent's GAIA_*
-    sign-in, agent.json env and the test slot), the prompt and the issue and repo it is for."""
+    sign-in, agent.json env and the test slot), the prompt and the issue and repo it is for; `launch` is the engine's
+    Launch (None = claude -p's way)."""
     agent_name: str
     issue: int
     repo: str
     cmd: list
     env: dict
     prompt: str
+    launch: Optional[Launch] = None
 
 
 class Runner:
@@ -218,6 +236,8 @@ class LocalRunner(Runner):
 
     def execute(self, job):
         cwd, env = self.workspace(job.issue, job.repo)
+        if job.launch:
+            return run(job.cmd, {**job.env, **env}, job.agent_name, job.issue, job.prompt, cwd=cwd, launch=job.launch)
         return run(job.cmd, {**job.env, **env}, job.agent_name, job.issue, job.prompt, cwd=cwd)
 
     @staticmethod
@@ -243,34 +263,120 @@ def new_log(agent_name, issue):
     return LOG_DIR / f"{agent_name}-{issue}-{now_stamp()}.json"
 
 
-def run(cmd, env, agent_name, issue, prompt, cwd=None):
+def run(cmd, env, agent_name, issue, prompt, cwd=None, launch=None):
     """Run Claude in cwd (the issue's workspace, see workspaces.py; default the workspace root), the prompt on
-    stdin; keep the raw output in state/logs.
+    stdin; keep the raw output in state/logs. `launch` is another engine's way to start and read its CLI (Launch).
     Returns (result dict|None, log path). The log path exists before launch, so a launch failure is written there."""
     log_path = new_log(agent_name, issue)
+    launch = launch or Launch()
+    env = {**env, **launch.env}
+    if launch.preflight:
+        problem = launch.preflight(env)
+        if problem:
+            log_path.write_text(f"--- not started ---\n{problem}\n", encoding="utf-8")
+            return {"is_error": True, "subtype": "not ready", "result": problem}, log_path
+    text = launch.stdin(prompt) if launch.stdin else prompt
     try:
-        proc = subprocess.run(cmd, cwd=cwd or WORKSPACE, env=env, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", input=prompt)
+        if launch.on_line or launch.timeout:
+            stdout, stderr, code, timed_out = _stream(cmd, cwd or WORKSPACE, env, text, launch.on_line, launch.timeout)
+        else:
+            proc = subprocess.run(cmd, cwd=cwd or WORKSPACE, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", input=text)
+            stdout, stderr, code, timed_out = proc.stdout, proc.stderr, proc.returncode, False
     except OSError as e:
         log_path.write_text(f"--- launch failed ---\n{e}\n", encoding="utf-8")
         return {"is_error": True, "subtype": "launch failed", "result": str(e)}, log_path
     with open(log_path, "w", encoding="utf-8") as f:
-        f.write(proc.stdout or "")
-        if proc.stderr:
-            f.write("\n--- stderr ---\n" + proc.stderr)
-    result = None
-    for line in reversed((proc.stdout or "").strip().splitlines()):
+        f.write(stdout or "")
+        if stderr:
+            f.write("\n--- stderr ---\n" + stderr)
+        if timed_out:
+            f.write(f"\n--- killed after {launch.timeout:g}s ---\n")
+    result = (launch.read or read_result)(stdout, stderr, code)
+    if timed_out and (result is None or not result.get("structured_output")):
+        result = {"is_error": True, "subtype": "timeout",
+                  "result": f"the run did not finish within {launch.timeout:g}s and was stopped"}
+    return result, log_path
+
+
+def read_result(stdout, stderr, returncode):
+    """`claude -p --output-format json`'s result: the last stdout line that is a JSON object with a session id; a
+    failed process with none is an error result with the end of its output."""
+    for line in reversed((stdout or "").strip().splitlines()):
         try:
             candidate = json.loads(line)
         except ValueError:
             continue
         if isinstance(candidate, dict) and "session_id" in candidate:
-            result = candidate
-            break
-    if result is None and proc.returncode != 0:
-        result = {"is_error": True, "subtype": f"exit {proc.returncode}",
-                  "result": (proc.stderr or proc.stdout or "")[-1500:]}
-    return result, log_path
+            return candidate
+    if returncode != 0:
+        return {"is_error": True, "subtype": f"exit {returncode}", "result": (stderr or stdout or "")[-1500:]}
+    return None
+
+
+def _stream(cmd, cwd, env, text, on_line, timeout):
+    """Run cmd with `text` on stdin, calling on_line for each stdout line as it comes; kill its process tree after
+    `timeout` seconds. Returns (stdout, stderr, returncode, timed_out)."""
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            start_new_session=os.name != "nt")
+    err = []
+    timed_out = threading.Event()
+
+    def feed():
+        try:
+            proc.stdin.write(text)
+            proc.stdin.close()
+        except OSError:
+            pass        # it already exited; its output says why
+
+    def expire():
+        timed_out.set()
+        _kill_tree(proc)
+
+    threads = [threading.Thread(target=feed, daemon=True),
+               threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True)]
+    for t in threads:
+        t.start()
+    timer = threading.Timer(timeout, expire) if timeout else None
+    if timer:
+        timer.daemon = True
+        timer.start()
+    out = []
+    with proc:                  # closes the pipes once it has exited
+        try:
+            for line in proc.stdout:
+                out.append(line)
+                if on_line:
+                    try:
+                        on_line(line)
+                    except Exception:   # noqa: BLE001  (a bookkeeping hook never stops the run)
+                        pass
+            code = proc.wait()
+        finally:
+            if timer:
+                timer.cancel()
+            _kill_tree(proc)    # what it started and left running, or all of it when the loop raised
+        for t in threads:
+            t.join(timeout=5)
+    return "".join(out), "".join(err), code, timed_out.is_set()
+
+
+def _kill_tree(proc):
+    """End the process and its children (the MCP servers and shells it started). On POSIX the process group outlives
+    its leader, so children left behind after a normal exit are ended too."""
+    if os.name == "nt":
+        if proc.poll() is not None:
+            return
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        except OSError:         # no taskkill: end the process itself at least
+            proc.kill()
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 def gaia_pack(number, folder=None, timeout=300):

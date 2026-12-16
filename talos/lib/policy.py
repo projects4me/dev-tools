@@ -186,9 +186,11 @@ def read_outcome(result, now=None, limit=None):
         return LIMITED, "Claude usage or rate limit reached", "", "", reset_at, None
     if not isinstance(result, dict):
         return "failed", "no result from Claude", "", "", None, "run_error"
-    if result.get("subtype") in ("error_max_turns", "error_max_budget_usd"):
-        turns = result.get("subtype") == "error_max_turns"
-        if turns:
+    if result.get("subtype") in ("error_max_turns", "error_max_budget_usd", "error_time_budget"):
+        turns = result.get("subtype") != "error_max_budget_usd"
+        if result.get("subtype") == "error_time_budget":       # agy's --print-timeout, its stand-in for a turn cap
+            limit = "run's time budget"
+        elif turns:
             limit = f"{result.get('num_turns') or 'the'}-turn budget"
         else:
             cost = result.get("total_cost_usd")
