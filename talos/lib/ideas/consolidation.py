@@ -26,7 +26,6 @@ import re
 import uuid
 from datetime import datetime
 
-from .. import runner
 from .. import runs as run_log
 from ..config import log
 from .memory import ITEM_CHARS, LESSON_KINDS, LESSONS_CHARS
@@ -221,7 +220,7 @@ class Consolidator:
             cost = (result or {}).get("cost")
             run_log.finish(run_id, ended.isoformat(timespec="seconds"), round((ended - started).total_seconds(), 1),
                            outcome, "Lesson consolidation", cost, cost,
-                           runner.usage_since(runner.transcript(session), started),
+                           self.launcher.engine.usage(session, started),
                            log_path.name if log_path else None)
         if result is None or result["is_error"]:
             raise RuntimeError(f"the run failed ({(result or {}).get('subtype') or 'no result'})")

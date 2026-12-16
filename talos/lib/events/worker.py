@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 
 from .. import policy as run_policy
-from .. import drain, runner, workspaces
+from .. import drain, engines, runner, workspaces
 from .. import runs as run_log
 from ..config import DEV_TOOLS, log
 from ..usage_pause import UsagePause
@@ -35,8 +35,9 @@ def _runtime_copy():
 
 class EventWorker:
     def __init__(self, agent, claude, env, project_ids, project_codes, mcp=None, run_on=None, dry_run=False,
-                 store_path=None):
+                 store_path=None, engine=None):
         self.agent, self.claude, self.env, self.mcp = agent, claude, env, mcp
+        self.engine = engine or engines.get()       # the agent's engine (setup.py); default Claude
         self.project_ids = project_ids          # project name -> id
         self.project_codes = project_codes      # () -> project name -> short code (read on first use)
         self.runner = run_on or runner.LocalRunner()
@@ -98,9 +99,9 @@ class EventWorker:
         prompt = self.prompt(key, envelope)
         live_id = str(uuid.uuid4())
         limits = run_policy.run_limits(self.agent, model)
-        cmd = runner.build_command(self.runner.claude_bin(self.claude), self.agent, model, new_session_id=live_id,
-                                   limits=limits, mcp=self.runner.mcp_config(self.mcp),
-                                   guard=self.runner.runtime_guard(_runtime_copy()))
+        cmd = self.engine.command(self.runner.claude_bin(self.claude), self.agent, model, new_session_id=live_id,
+                                  limits=limits, mcp=self.runner.mcp_config(self.mcp),
+                                  guard=self.runner.runtime_guard(_runtime_copy()))
         started = _now()
         run_id = run_log.start(name, resource_id, 1, model, live_id, False, run_log.EVENT, _iso(started),
                                summary=event)
@@ -110,11 +111,11 @@ class EventWorker:
             result, log_path = self.runner.execute(runner.Job(name, resource_id, "", cmd, self.env, prompt))
         except Exception as e:          # e.g. the Claude binary vanished: close the run, keep the failure
             result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
-        result = result or {}
+        result = self.engine.result(result) or {}
         ended = _now()
-        outcome, summary, comment, _, reset_at, _ = run_policy.read_outcome(result, ended)
+        outcome, summary, comment, _, reset_at, _ = run_policy.read_outcome(result, ended, limit=self.engine.read_limit)
         cost = run_log.incremental_cost(result.get("total_cost_usd"), 0, False)
-        stats = runner.usage_since(runner.transcript(result.get("session_id") or live_id), started)
+        stats = self.engine.usage(result.get("session_id") or live_id, started)
         run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary, cost,
                        result.get("total_cost_usd"), stats, log_path.name if log_path else None)
         if outcome == run_policy.LIMITED:

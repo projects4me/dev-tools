@@ -9,8 +9,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import (live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner, runtime_check,
-               sessions, workspaces)
+from . import (engines, live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner,
+               runtime_check, sessions, workspaces)
 from .dependency_gate import DependencyGate
 from .registry import Action
 from .usage_pause import UsagePause
@@ -364,9 +364,10 @@ class Dispatcher:
         limits = policy.run_limits(agent, model)
         if step.max_turns:
             limits = limits._replace(max_turns=step.max_turns)
-        cmd = runner.build_command(self.runner.claude_bin(self.claude), agent, model, session_id,
-                                   new_session_id=None if session_id else live_id, limits=limits, mcp=self.mcp,
-                                   guard=_runtime_copy())
+        engine = engines.for_agent(agent)
+        cmd = engine.command(self.runner.claude_bin(self.claude), agent, model, session_id,
+                             new_session_id=None if session_id else live_id, limits=limits, mcp=self.mcp,
+                             guard=_runtime_copy())
         log(f"{record.key} on {model} ({why}; {limits.describe()})", self.agent.name)
         if self.dry_run:
             log(f"{record.key} dry run, not starting Claude: {prompt}", self.agent.name)
@@ -384,15 +385,15 @@ class Dispatcher:
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
         finally:
             self._gate.release(lease)
-        result = result or {}
+        result = engine.result(result) or {}
         ended = _now()
         try:                                # a failure in the bookkeeping still closes the run row
-            outcome, summary, comment, _, reset_at, _ = policy.read_outcome(result, ended)
+            outcome, summary, comment, _, reset_at, _ = policy.read_outcome(result, ended, limit=engine.read_limit)
             new_session = result.get("session_id") or live_id
             reported = result.get("total_cost_usd")
             previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
             cost = run_log.incremental_cost(reported, previous, bool(session_id))
-            stats = runner.usage_since(runner.transcript(new_session), started)
+            stats = engine.usage(new_session, started)
             record_runs.save_session(self.agent.name, record, new_session, reported, _iso(ended))
             run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
                            cost, reported, stats, log_path.name if log_path else None)
@@ -477,11 +478,12 @@ class Dispatcher:
         if step and step.max_turns:
             limits = limits._replace(max_turns=step.max_turns)
         guard = self.runner.runtime_guard(_runtime_copy())   # the copy the hook and the post-run check guard
-        cmd = runner.build_command(self.runner.claude_bin(self.claude), agent, model, session_id,
-                                   new_session_id=None if session_id else live_id, limits=limits,
-                                   mcp=self.runner.mcp_config(self.mcp),
-                                   memory=self.runner.memory_dir(memory.folder(WORKSPACE)),
-                                   guard=guard, extra_settings=self.repo_settings.get(repo) if repo else None)
+        engine = engines.for_agent(agent)
+        cmd = engine.command(self.runner.claude_bin(self.claude), agent, model, session_id,
+                             new_session_id=None if session_id else live_id, limits=limits,
+                             mcp=self.runner.mcp_config(self.mcp),
+                             memory=self.runner.memory_dir(memory.folder(WORKSPACE)),
+                             guard=guard, extra_settings=self.repo_settings.get(repo) if repo else None)
         mode = why or (f"resume {session_id[:8]}" if session_id else "new session")
         if not session_id:
             mode += f", session {live_id[:8]}"
@@ -511,15 +513,17 @@ class Dispatcher:
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
         finally:
             self._gate.release(lease)
+        result = engine.result(result)
         ended = _now()
         new_session = result.get("session_id") or live_id
         reported = result.get("total_cost_usd")
         previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
         cost = run_log.incremental_cost(reported, previous, bool(session_id))
-        stats = runner.usage_since(runner.transcript(new_session), started)
+        stats = engine.usage(new_session, started)
         sessions.update(self.agent.name, number, running=False, last_ended_at=_iso(ended),
                         session_id=new_session, session_cost_usd=reported)
-        outcome, summary, comment, handoff, reset_at, reason = policy.read_outcome(result, ended)
+        outcome, summary, comment, handoff, reset_at, reason = policy.read_outcome(result, ended,
+                                                                                    limit=engine.read_limit)
         if workspace_error and reason == "run_error":      # the run failed because no workspace was ready
             reason = "talos_error"
         if step:

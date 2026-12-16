@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import agent_spec, db  # noqa: E402
+from lib import agent_spec, db, engines  # noqa: E402
 from lib.ideas import consolidation  # noqa: E402
 from lib.ideas import memory as agent_memory  # noqa: E402
 from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
@@ -548,6 +548,8 @@ class FakeRun:
 
 class FakeLauncher:
     """Each run costs 0.25; like Claude, a resumed session reports its cumulative cost."""
+
+    engine = engines.get()
 
     def __init__(self):
         self.replies, self.calls, self.session_cost = [], [], {}

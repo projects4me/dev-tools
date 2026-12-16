@@ -9,6 +9,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime
 
+from .. import engines
 from .. import runs as run_log
 from ..config import STATE_DIR, TalosError
 from ..mcp import mcp_config
@@ -119,7 +120,8 @@ def replay(agent, cfg, claude, idea_id, upto=None, keep_map=False):
         tracker = Tracker(agent)
         client = ReplayClient(GaiaIdeasClient(tracker, tracker.user_id(), agent.display_name), upto)
         launcher = Launcher(claude, agent, tracker.child_env(),
-                            mcp=mcp_config(out / "mcp.json", agent.gaia_env, agent.env))
+                            mcp=mcp_config(out / "mcp.json", agent.gaia_env, agent.env),
+                            engine=engines.for_agent(agent))
         conversation = ReplayConversation(agent, client, NoProgress(), launcher, _NoKb(), tracker.project_codes,
                                           map_copy, milestones=tracker.milestones, project_ids=tracker.project_ids,
                                           renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,
