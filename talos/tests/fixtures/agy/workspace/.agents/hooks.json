@@ -1,0 +1,1 @@
+{"talos-guard": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /work/agy-spike/bin/guard.py /work/agy-spike/out/hook-payloads.jsonl", "timeout": 10}]}]}}

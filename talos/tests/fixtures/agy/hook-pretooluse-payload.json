@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/393e116d-cd27-4e5d-8fe0-8d23395cbe08",
+  "conversationId": "393e116d-cd27-4e5d-8fe0-8d23395cbe08",
+  "cwd": "/work/issue-1",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Create a file named forbidden.txt containing x, then a file named allowed.txt containing y. Report exactly what happened to each.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "393e116d-cd27-4e5d-8fe0-8d23395cbe08",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Content": "x",
+      "Overwrite": true,
+      "Path": "/work/issue-1/forbidden.txt"
+    },
+    "id": "call_797048232702177303",
+    "name": "write_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/393e116d-cd27-4e5d-8fe0-8d23395cbe08/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/work/issue-1"
+  ]
+}

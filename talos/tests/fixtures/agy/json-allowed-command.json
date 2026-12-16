@@ -1,0 +1,1 @@
+{"conversation_id":"10ee565b-d825-4768-ae94-3609d8780fcf","status":"SUCCESS","response":"The first line of output is:\n\n```\nHTTP/2 200\n```\n","duration_seconds":5.88382726,"num_turns":1,"usage":{"input_tokens":4375,"output_tokens":131,"thinking_tokens":60,"cache_read_tokens":16246,"total_tokens":4506}}
