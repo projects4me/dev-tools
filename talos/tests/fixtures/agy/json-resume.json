@@ -1,0 +1,1 @@
+{"conversation_id":"0ea10dcd-3887-4c08-8a53-6dcda22fae7d","status":"SUCCESS","response":"`spike ok`\n","duration_seconds":93.703049672,"num_turns":2,"structured_output":{"comment":"","handoff":"","outcome":"done","summary":"spike ok"},"usage":{"input_tokens":9643,"output_tokens":1381,"thinking_tokens":1341,"cache_read_tokens":12754,"total_tokens":11024}}
