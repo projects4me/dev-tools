@@ -1,7 +1,9 @@
 """What an agy run finds in its issue workspace in place of Claude Code's own setup (workspaces._share calls this).
 
 agy reads AGENTS.md (not CLAUDE.md), `.agents/mcp_config.json` (it has no --mcp-config), `.agents/hooks.json`,
-`.agents/skills/<name>/` and `.agents/rules/*.md`. The files are written into the run folder, next to the repos'
+`.agents/skills/<name>/` and `.agents/rules/*.md`. The workspace's Claude auto-memory (memory.py), which Claude runs
+get through `autoMemoryDirectory`, comes as an always-on rule holding its index plus the memory files in
+`.agents/memory/`, read-only: agy writes no lessons back. The files are written into the run folder, next to the repos'
 worktrees, never into them: the folder's .runs/.gitignore keeps them out of the workspace's git status, and a
 Claude run gets none of them.
 """
@@ -16,12 +18,18 @@ from . import agy_hook
 AGENTS_MD = ("# Agent instructions\n\nThe instructions for this workspace are in CLAUDE.md in this folder; read it "
              "first and follow it. Where it names Claude Code tools or skills, use your own equivalents.\n")
 GUARD_TIMEOUT = 10
+MEMORY_RULE = "talos-memory.md"
+RULE_LIMIT = 24_000             # agy reads at most this many bytes of a rule file
+MEMORY_HEADER = ("---\ntrigger: always_on\n---\n# Workspace memory\n\nLessons learned in this workspace, not in "
+                 "CLAUDE.md. Each line names a file in `.agents/memory/`: before acting where one applies, open it "
+                 "and follow it. Read-only: don't edit these files.\n\n")
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.S)
 
 
-def prepare(root, folder, tools, servers):
+def prepare(root, folder, tools, servers, memory_dir=None):
     """Write the agy files into the run `folder`; `root` is the workspace (its .claude holds the skills and rules),
-    `tools` the runtime copy the guard protects and `servers` the MCP servers (mcp.mcp_servers)."""
+    `tools` the runtime copy the guard protects, `servers` the MCP servers (mcp.mcp_servers) and `memory_dir` the
+    workspace's auto-memory folder (memory.folder), None or missing for none."""
     root, folder = Path(root), Path(folder)
     (folder / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
     agents = folder / ".agents"
@@ -30,6 +38,7 @@ def prepare(root, folder, tools, servers):
     (agents / "hooks.json").write_text(json.dumps(hooks(tools), indent=2), encoding="utf-8")
     copy_skills(root / ".claude" / "skills", agents / "skills")
     write_rules(root / ".claude" / "rules", agents / "rules")
+    write_memory(Path(memory_dir) if memory_dir else None, agents)
 
 
 def hooks(tools):
@@ -55,6 +64,40 @@ def write_rules(source, dest):
     dest.mkdir(parents=True)
     for rule in sorted(source.glob("*.md")):
         (dest / rule.name).write_text(translate_rule(rule.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def write_memory(source, agents):
+    """The memory files copied into .agents/memory (replacing the last run's) and their index as an always-on rule;
+    nothing when the workspace has no MEMORY.md. write_rules runs first, so the rules folder holds no old copy."""
+    dest = agents / "memory"
+    if dest.exists():
+        shutil.rmtree(dest)
+    index = source / "MEMORY.md" if source else None
+    if not index or not index.is_file():
+        return
+    dest.mkdir()
+    for path in sorted(source.glob("*.md")):
+        if path.name != "MEMORY.md":
+            shutil.copyfile(path, dest / path.name)
+    rules = agents / "rules"
+    rules.mkdir(exist_ok=True)
+    (rules / MEMORY_RULE).write_text(memory_rule(index.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def memory_rule(index):
+    """The rule text: the header, then the index cut at a whole line when it would pass agy's rule size limit."""
+    cut = "\n(The index is cut here at agy's rule size limit; the remaining memories are still in .agents/memory/.)\n"
+    text = MEMORY_HEADER + index
+    if len(text.encode("utf-8")) <= RULE_LIMIT:
+        return text
+    budget = RULE_LIMIT - len((MEMORY_HEADER + cut).encode("utf-8"))
+    kept = []
+    for line in index.splitlines(True):
+        budget -= len(line.encode("utf-8"))
+        if budget < 0:
+            break
+        kept.append(line)
+    return MEMORY_HEADER + "".join(kept).rstrip("\n") + "\n" + cut
 
 
 def translate_rule(text):

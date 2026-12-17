@@ -552,8 +552,14 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   its stderr notice) makes the run `blocked` unless it still ended with a structured outcome.
 - **Limits of the account:** a quota or rate-limit error (`AGY_ERROR` status `RESOURCE_EXHAUSTED` or a quota/rate
   reason) pauses agy runs like a Claude usage limit pauses Claude runs (see [Engines](#engines)); agy gives no reset time for a business account, so it backs off.
-- Not yet: the workspace's `.agents/` files (MCP servers, the runtime guard hook, skills) and a per-run `HOME`
-  (adt-5831); the MCP config, memory folder, guard and `repoSettings` Claude gets are not passed to agy.
+- **Workspace files** (`lib/agy_workspace.py`, adt-5831): the run folder gets `AGENTS.md` (pointing at CLAUDE.md),
+  `.agents/mcp_config.json` (the MCP servers), `.agents/hooks.json` (the runtime-copy guard), the skills copied into
+  `.agents/skills/` (agy doesn't follow a link) and the rules translated into `.agents/rules/`.
+- **Memory** (adt-5838): the workspace's auto-memory (see above) comes as the always-on rule
+  `.agents/rules/talos-memory.md` holding `MEMORY.md` (cut at a whole line at agy's 24 KB rule limit) and the memory
+  files copied into `.agents/memory/`, both replaced on every run. Read-only: agy writes no lessons back, and a
+  workspace without `MEMORY.md` gets neither.
+- Not yet: a per-run `HOME`, and the `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
 act only on the issues *its* engineer assigns. `agents/<name>/agent.local.json` (git-ignored, written by
@@ -1084,7 +1090,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/runner.py` | builds and runs the `claude -p` command, keeps its output; the `Runner` interface and `LocalRunner` |
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
-| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules); `lib/agy_hook.py` is the guard as an agy hook |
+| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules, memory); `lib/agy_hook.py` is the guard as an agy hook |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
 | `lib/tracker.py` | Gaia as one agent, through the `gaia-mcp` client |

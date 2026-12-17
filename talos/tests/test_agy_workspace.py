@@ -95,6 +95,62 @@ class PrepareTest(unittest.TestCase):
         self.assertFalse((other / ".agents" / "skills").exists())
 
 
+class MemoryTest(unittest.TestCase):
+    """The workspace's auto-memory reaches an agy run as an always-on rule (the index) and the memory files."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        base = Path(self.dir.name)
+        self.folder = base / "run"
+        self.folder.mkdir()
+        self.memory = base / "memory"
+        self.memory.mkdir()
+        (self.memory / "MEMORY.md").write_text("- [Merge, don't rebase](merge-dev.md) — ancestry check\n",
+                                               encoding="utf-8")
+        (self.memory / "merge-dev.md").write_text("---\nname: merge-dev\n---\nMerge origin/dev.\n", encoding="utf-8")
+
+    def prepare(self, memory_dir=None):
+        agy_workspace.prepare(self.folder, self.folder, self.folder / "rt", SERVERS,
+                              memory_dir=self.memory if memory_dir is None else memory_dir)
+
+    def rule(self):
+        return (self.folder / ".agents" / "rules" / agy_workspace.MEMORY_RULE).read_text(encoding="utf-8")
+
+    def test_the_index_is_an_always_on_rule_that_names_the_folder(self):
+        self.prepare()
+        rule = self.rule()
+        self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertIn(".agents/memory/", rule)
+        self.assertIn("- [Merge, don't rebase](merge-dev.md) — ancestry check", rule)
+
+    def test_the_memory_files_are_copied(self):
+        self.prepare()
+        copied = self.folder / ".agents" / "memory"
+        self.assertEqual(sorted(p.name for p in copied.iterdir()), ["merge-dev.md"])
+        self.assertIn("Merge origin/dev.", (copied / "merge-dev.md").read_text(encoding="utf-8"))
+
+    def test_a_second_run_drops_a_removed_memory(self):
+        self.prepare()
+        (self.memory / "merge-dev.md").unlink()
+        self.prepare()
+        self.assertFalse((self.folder / ".agents" / "memory" / "merge-dev.md").exists())
+
+    def test_no_memory_folder_writes_no_rule(self):
+        self.prepare(memory_dir=self.folder / "missing")
+        self.assertFalse((self.folder / ".agents" / "rules" / agy_workspace.MEMORY_RULE).exists())
+        self.assertFalse((self.folder / ".agents" / "memory").exists())
+
+    def test_a_long_index_is_cut_at_a_line_within_agys_rule_limit(self):
+        line = "- [x](x.md) — " + "y" * 200 + "\n"
+        (self.memory / "MEMORY.md").write_text(line * 200, encoding="utf-8")
+        self.prepare()
+        rule = self.rule()
+        self.assertLessEqual(len(rule.encode("utf-8")), agy_workspace.RULE_LIMIT)
+        self.assertIn("cut", rule.splitlines()[-1])
+        self.assertTrue(all(l == line.rstrip("\n") for l in rule.splitlines() if l.startswith("- [x]")))
+
+
 class GuardHookTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
