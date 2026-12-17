@@ -383,7 +383,7 @@ def parse_engines(path, raw, kind, runner=None):
 
 
 def _engine_fields(where, block):
-    """The Agent fields one `engines.<name>` block sets."""
+    """The Agent fields one `engines.<name>` block sets (model, shipPrompt, limitsByModel)."""
     fields = {}
     model = block.get("model")
     if model is not None:
@@ -398,6 +398,11 @@ def _engine_fields(where, block):
             raise TalosError(f"{where}.model.byComplexity must map issue complexities to model names")
         fields.update(model_default=model["default"].strip(), model_escalate=escalate.strip(),
                       model_by_complexity={str(k): v.strip() for k, v in by_complexity.items()})
+    ship_prompt = block.get("shipPrompt")
+    if ship_prompt is not None:
+        if not isinstance(ship_prompt, str) or "{handoff}" not in ship_prompt:
+            raise TalosError(f"{where}.shipPrompt must be a prompt containing {{handoff}}")
+        fields["ship_prompt"] = ship_prompt
     limits = block.get("limitsByModel")
     if limits is not None:
         if not isinstance(limits, dict) or not all(isinstance(v, dict) and all(_number(n) for n in v.values())
@@ -414,7 +419,7 @@ def _number(value):
 
 
 def on_engine(agent, engine, settings=None):
-    """The agent as its runs on `engine` see it: with that engine's model and limitsByModel settings (`settings`: an
+    """The agent as its runs on `engine` see it: with that engine's model, limitsByModel and shipPrompt settings (`settings`: an
     EngineChoice.settings, default the agent's as loaded)."""
     fields = (agent.engine_settings if settings is None else settings).get(engine)
     return dataclasses.replace(agent, **fields) if fields else agent

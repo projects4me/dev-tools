@@ -581,6 +581,19 @@ class DispatcherTest(unittest.TestCase):
         state = sessions.get("odysseus", 42)
         self.assertEqual((state["runs"], state["session_id"]), (2, "s2"))
 
+    def test_ship_session_uses_the_engine_ship_prompt(self):
+        settings = {"claude": {"ship_prompt": "Engine ship #{issue}: {handoff}"}}
+        self.dispatch(make_issue(), [result("ready_to_ship", handoff="notes"), result("needs_input", session="s2")],
+                      ship_prompt="Top ship #{issue}: {handoff}", engine_settings=settings)
+        self.assertEqual(self.calls[1]["prompt"], "Engine ship #42: notes")
+
+    def test_engine_ship_prompt_alone_is_enough_to_ship(self):
+        settings = {"claude": {"ship_prompt": "Engine ship #{issue}: {handoff}"}}
+        outcome, _ = self.dispatch(make_issue(), [result("ready_to_ship", handoff="notes"),
+                                                  result("needs_input", session="s2")], engine_settings=settings)
+        self.assertEqual(outcome, "needs_input")
+        self.assertEqual(self.calls[1]["prompt"], "Engine ship #42: notes")
+
     def test_ship_session_may_not_ask_to_ship_again(self):
         outcome, tracker = self.dispatch(make_issue(), [result("ready_to_ship"), result("ready_to_ship")],
                                          **self.ship_agent())

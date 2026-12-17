@@ -83,6 +83,21 @@ class RegistryTest(unittest.TestCase):
             registry.load_agent(self.folder)
         self.assertIn("engine must be one of claude", str(e.exception))
 
+    def test_agy_engine_has_its_own_ship_prompt(self):
+        self.overlay()
+        agent = registry.load_agent(self.folder)
+        agy = registry.on_engine(agent, "agy")
+        self.assertIn("{handoff}", agy.ship_prompt)
+        self.assertNotEqual(agy.ship_prompt, agent.ship_prompt)
+        self.assertIn("Skip `ai design-review`", agy.ship_prompt)
+        self.assertEqual(registry.on_engine(agent, "claude").ship_prompt, agent.ship_prompt)
+
+    def test_an_engine_ship_prompt_needs_the_handoff(self):
+        self.overlay(engines={"agy": {"shipPrompt": "ship it"}})
+        with self.assertRaises(TalosError) as e:
+            registry.load_agent(self.folder)
+        self.assertIn("shipPrompt", str(e.exception))
+
     def test_odysseus_run_policy(self):
         (self.local / "agent.local.json").write_text(json.dumps(
             {"acceptAssignmentsFrom": ["7"], "handoffTo": "7"}), encoding="utf-8")
