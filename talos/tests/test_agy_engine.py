@@ -88,10 +88,11 @@ class CommandTest(unittest.TestCase):
                          "80m print timeout in place of the 80-turn cap; the $15 budget cap does not apply to agy")
         self.assertEqual(self.engine.describe_limits(policy.RunLimits(0, 0)), f"{agy.NO_CAP_MINUTES}m print timeout")
 
-    def test_agy_runs_issue_agents_on_this_machine_only(self):
+    def test_agy_runs_issue_and_ideas_agents_on_this_machine_only(self):
         engine = engines.get("agy")
         registry.check_engine("a.json", engine, "issues", {})
-        with self.assertRaisesRegex(TalosError, "runs issues agents, not events"):
+        registry.check_engine("a.json", engine, "ideas", {})
+        with self.assertRaisesRegex(TalosError, "runs issues, ideas agents, not events"):
             registry.check_engine("a.json", engine, "events", {})
         with self.assertRaisesRegex(TalosError, "this machine only"):
             registry.check_engine("a.json", engine, "issues", {"type": "container", "image": "x"})
