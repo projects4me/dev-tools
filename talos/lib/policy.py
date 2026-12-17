@@ -114,10 +114,22 @@ def iterations_left(agent, runs):
     return max(agent.max_iterations - runs, 0)
 
 
-CATCH_UP = (" A previous Claude session worked on this issue, but it is not resumed (its cached context has "
-            "expired, so a fresh start is cheaper). Catch up from the issue thread (dev-tools/ai/ai issue {issue}) "
-            "and the branch (in {repo}: git log --oneline origin/dev..claude-issue-{issue} and "
-            "git diff --stat origin/dev...claude-issue-{issue}), then read only the files you need.")
+CATCH_UP_HOW = (" Catch up from the issue thread (dev-tools/ai/ai issue {issue}) "
+                "and the branch (in {repo}: git log --oneline origin/dev..claude-issue-{issue} and "
+                "git diff --stat origin/dev...claude-issue-{issue}), then read only the files you need.")
+CATCH_UP = (" A previous session worked on this issue, but it is not resumed (its cached context has "
+            "expired, so a fresh start is cheaper)." + CATCH_UP_HOW)
+
+
+def engine_switch_note(previous, engine, last_run=None):
+    """What a fresh session is told when the session before it was another engine's (neither CLI can resume the
+    other's): which engines, and how that session's last run ended (`last_run`: a runs row, or None)."""
+    note = (f" A previous {previous} session worked on this, but this run is on {engine}, which can't resume it, "
+            f"so it starts fresh.")
+    if last_run and last_run.get("summary"):
+        note += f" That session's last run ended {last_run.get('outcome') or 'without an outcome'}: " \
+                f"{last_run['summary']}"
+    return note
 
 
 def resume_session(action, state, now, max_idle_minutes):

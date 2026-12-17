@@ -10,6 +10,7 @@ from .base import Engine
 
 class ClaudeEngine(Engine):
     name = "claude"
+    label = "Claude"
     config_key = "claudeBin"
 
     def locate(self, configured=None):

@@ -10,11 +10,11 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import (engines, live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs, runner,
-               runtime_check, sessions, workspaces)
+from . import (engines, live_engines, live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs,
+               runner, runtime_check, sessions, workspaces)
 from .dependency_gate import DependencyGate
-from .registry import Action
-from .usage_pause import UsagePause
+from .registry import Action, on_engine
+from .usage_pause import UsagePauses
 from .docker_pause import DockerPause
 from . import docker_engine, drain
 from . import runs as run_log
@@ -23,6 +23,11 @@ from .config import DEV_TOOLS, STATE_DIR, WORKSPACE, TalosError, log
 
 def _now():
     return datetime.now().astimezone()
+
+
+def _label(key):
+    """An issue number as `#N` in log lines; a record key as it is."""
+    return f"#{key}" if isinstance(key, int) else str(key)
 
 
 def _iso(moment):
@@ -59,6 +64,7 @@ class Dispatcher:
         self.claude = claude
         self.binaries = binaries or engines.Binaries({}, claude)    # engine -> its binary (claudeBin, agyBin)
         self.engine_name = engine           # every run on this engine (`talos dispatch --engine`); None = the agent's
+        self._engines = live_engines.LiveEngines(agent)    # _engines() -> the agent's engine settings now (live)
         self.dry_run = dry_run
         self.repo_settings = repo_settings or {}    # config `repoSettings`: repo -> extra Claude settings
         self.mcp = mcp          # the agent's MCP config file (mcp.mcp_config)
@@ -79,7 +85,7 @@ class Dispatcher:
         self._stopped = threading.Event()
         self._pending = set()
         self._lock = threading.Lock()
-        self._pause = UsagePause()  # no dispatching while a Claude usage limit holds
+        self._pauses = UsagePauses()    # per engine: no dispatching on it while its usage limit holds
         self._docker = DockerPause(     # no dispatching while Docker is down or full
             high=agent.docker_memory_high_percent, low=agent.docker_memory_ok_percent,
             check_seconds=agent.docker_check_seconds, auto_start=agent.docker_auto_start,
@@ -215,9 +221,10 @@ class Dispatcher:
             self._pending.discard(number)
 
     def wait_for_usage(self):
-        """Block while a Claude usage-limit pause holds; False when Talos is stopping instead."""
-        self._pause.wait()
-        return not self._pause.stopped
+        """Block while a usage-limit pause holds on the engine (and fallback engine) runs would use; False when
+        Talos is stopping instead."""
+        self._pauses.wait(*self._choice()[:2])
+        return not self._pauses.stopped
 
     def _write_docker_hold(self, verdict, since):
         """Record the hold for `talos status`, a separate process; no file means no hold."""
@@ -231,7 +238,7 @@ class Dispatcher:
     def stop(self):
         """Release workers waiting out a usage-limit or Docker hold."""
         self._stopped.set()
-        self._pause.stop()
+        self._pauses.stop()
         self._docker.stop()
 
     def start(self):
@@ -284,7 +291,7 @@ class Dispatcher:
             number, source, reconcile = job
             requeue = False
             try:
-                if self._pause.wait():
+                if self._pauses.wait(*self._choice()[:2]):
                     log("usage-limit pause over, dispatching resumes", self.agent.name)
                 self._docker.wait()     # a run already in flight is not touched
                 if self._docker.stopped:
@@ -331,13 +338,15 @@ class Dispatcher:
     def _work(self, number, issue, decision, action):
         """Prepare the workspace and run the action."""
         state = sessions.get(self.agent.name, number)
+        pick = self._pick_engine(number)
+        engine, agent = self._on(pick, self.agent)
         session_id, why = policy.resume_session(action, state, _now(), self.agent.resume_max_idle_minutes)
-        session_id, why = self._resumable(self.agent, state, session_id, why)
-        catch_up = action.resume and bool(state.get("session_id")) and not session_id
-        model = policy.choose_model(self.agent, issue, escalated=bool(state.get("escalated")))
-        prompt = policy.render_prompt(action, issue, decision.repo, catch_up=catch_up,
-                                     reviewer=self.agent.reviewer_name)
-        return self._start(issue, decision.repo, prompt, model, session_id, why)
+        session_id, why = self._resumable(engine, state, session_id, why)
+        model = policy.choose_model(agent, issue, escalated=bool(state.get("escalated")))
+        prompt = policy.render_prompt(action, issue, decision.repo, reviewer=self.agent.reviewer_name)
+        if action.resume and state.get("session_id") and not session_id:
+            prompt += self._catch_up(number, decision.repo, state, engine)
+        return self._start(issue, decision.repo, prompt, model, session_id, why, pick=pick)
 
     def run_step(self, issue, repo, prompt, resume, model, step):
         """A workflow 'Run agent' step on the issue (workflow_steps.py): the step's prompt, session and model. The
@@ -345,23 +354,29 @@ class Dispatcher:
         state = sessions.get(self.agent.name, issue["number"])
         session_id, why = policy.resume_session(Action(prompt, resume=resume), state, _now(),
                                                 self.agent.resume_max_idle_minutes)
-        session_id, why = self._resumable(step.agent, state, session_id, why)
+        pick = self._pick_engine(issue["number"])
+        engine, agent = self._on(pick, step.agent)
+        session_id, why = self._resumable(engine, state, session_id, why)
         if resume and state.get("session_id") and not session_id:
-            prompt += policy.CATCH_UP.format(issue=issue["number"], repo=repo)
-        model = model or policy.choose_model(step.agent, issue, escalated=bool(state.get("escalated")))
-        return self._start(issue, repo, prompt, model, session_id, why, step=step)
+            prompt += self._catch_up(issue["number"], repo, state, engine)
+        model = model or policy.choose_model(agent, issue, escalated=bool(state.get("escalated")))
+        return self._start(issue, repo, prompt, model, session_id, why, step=step, pick=pick)
 
     def run_record(self, record, prompt, resume, model, step):
         """A workflow 'Run agent' step on a record that isn't an issue (record_runs.py): Claude in the record's
         scratch folder on this machine, the context block on a fresh session, no repo, branch, PR or test slot. The
         report is recorded on `step`; returns Claude's outcome (policy.LIMITED: run the step again after the pause)."""
-        agent = step.agent
+        pick = self._pick_engine(record.key)
+        engine, agent = self._on(pick, step.agent)
         state = record_runs.session(self.agent.name, record)
         session_id, why = policy.resume_session(Action(prompt, resume=resume), state, _now(),
                                                 self.agent.resume_max_idle_minutes)
+        session_id, why = self._resumable(engine, state, session_id, why)
         if not session_id:                  # a resumed session has the context already
+            if resume and state.get("session_id") and self._made_by(state) != engine.name:
+                prompt += policy.engine_switch_note(self._made_by(state), engine.name,
+                                                    run_log.last_finished(self.agent.name, record.key))
             prompt = record_runs.with_context(prompt, record)
-        engine = self._engine(agent)
         model = engine.model(model or agent.model_default)
         live_id = session_id or str(uuid.uuid4())
         limits = policy.run_limits(agent, model)
@@ -382,7 +397,7 @@ class Dispatcher:
         try:
             started = _now()
             run_id = run_log.start(self.agent.name, record.key, 1, model, live_id, bool(session_id), run_log.RECORD,
-                                   _iso(started))
+                                   _iso(started), engine=engine.name)
             try:
                 result, log_path = runner.run(cmd, {**self.tracker.child_env(), **self.agent.env}, self.agent.name,
                                               record.slug, prompt, cwd=record_runs.folder(self.agent.name, record),
@@ -400,7 +415,7 @@ class Dispatcher:
             previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
             cost = run_log.incremental_cost(reported, previous, bool(session_id))
             stats = engine.usage(new_session, started)
-            record_runs.save_session(self.agent.name, record, new_session, reported, _iso(ended))
+            record_runs.save_session(self.agent.name, record, new_session, reported, _iso(ended), engine.name)
             run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
                            cost, reported, stats, log_path.name if log_path else None)
         except Exception:
@@ -410,30 +425,63 @@ class Dispatcher:
         log(f"{record.key} {outcome}: {summary} ({cost_text}, {stats['turns']} turns, "
             f"log {log_path.name if log_path else 'none'})", self.agent.name)
         if outcome == policy.LIMITED:
-            self._pause.hit(reset_at)
+            self._pause_for_limit(record.key, reset_at, engine, pick)
             return outcome
-        self._pause.succeeded()
+        self._pauses.of(engine.name).succeeded()
         step.summary = summary
         step.outcome, step.comment = record_runs.report(outcome, summary, comment)
         return outcome
 
-    def _resumable(self, agent, state, session_id, why):
+    def _resumable(self, engine, state, session_id, why):
         """(session id, why) with the session dropped when the runner keeps none or another engine made it (a run
-        switched with --engine): neither CLI can resume the other's session."""
+        switched with --engine, by the agent's settings or to its fallback engine): neither CLI can resume the
+        other's session."""
         if not session_id:
             return session_id, why
         if not self.runner.resumable:
             return None, "new session (the runner keeps no sessions)"
-        made_by, engine = engines.owner(state.get("last_model")), self._engine(agent).name
-        if made_by != engine:
-            return None, f"new session (the previous one is {made_by}'s, this run is {engine})"
+        made_by = self._made_by(state)
+        if made_by != engine.name:
+            return None, f"new session (the previous one is {made_by}'s, this run is {engine.name})"
         return session_id, why
 
-    def _engine(self, agent):
-        """The engine of a run by `agent`: the one this dispatcher was told to use, else the agent's."""
-        return engines.get(self.engine_name) if self.engine_name else engines.for_agent(agent)
+    @staticmethod
+    def _made_by(state):
+        """The engine that made the stored session: as recorded, else the one that owns its model (older rows)."""
+        return state.get("engine") or engines.owner(state.get("last_model"))
 
-    def _start(self, issue, repo, prompt, model, session_id, why, step=None):
+    def _catch_up(self, number, repo, state, engine):
+        """What a resumable action's fresh session is told: the cache-cold catch-up, or when the previous session was
+        another engine's, the switch and how that session's last run ended (the hand-off), then the catch-up."""
+        how = policy.CATCH_UP_HOW.format(issue=number, repo=repo)
+        made_by = self._made_by(state)
+        if made_by == engine.name:
+            return policy.CATCH_UP.format(issue=number, repo=repo)
+        return policy.engine_switch_note(made_by, engine.name, run_log.last_finished(self.agent.name, number)) + how
+
+    def _choice(self):
+        """The engine settings runs pick from, read once: the agent's live settings, with `talos dispatch --engine`
+        as the only engine when given."""
+        choice = self._engines()
+        return choice._replace(engine=self.engine_name, fallback="") if self.engine_name else choice
+
+    def _pick_engine(self, key):
+        """(engine name, settings snapshot) of the next run: the agent's engine, or its fallbackEngine while the
+        agent's is paused on a usage limit and the fallback isn't. The whole run uses this one snapshot."""
+        choice = self._choice()
+        picked = self._pauses.pick(choice.engine, choice.fallback)
+        if picked != choice.engine:
+            log(f"{_label(key)} on the fallback engine {picked}: {choice.engine} is paused on a usage limit",
+                self.agent.name)
+        return picked, choice
+
+    @staticmethod
+    def _on(pick, agent):
+        """(the picked engine, `agent` as its runs on it see it: that engine's model settings in the snapshot)."""
+        name, choice = pick
+        return engines.get(name), on_engine(agent, name, choice.settings)
+
+    def _start(self, issue, repo, prompt, model, session_id, why, step=None, pick=None):
         """Prepare the issue's workspace (and a Prometheus checkout's test deps), add the Gaia pack to a fresh session's
         prompt, and run."""
         number = issue["number"]
@@ -452,7 +500,7 @@ class Dispatcher:
         if repo == "gaia" and not session_id:     # a resumed session already has it
             prompt = policy.with_pack(prompt, runner.gaia_pack(number, folder))
         return self._run(issue, prompt, model, session_id, why=why, repo=repo, workspace_error=workspace_error,
-                         step=step)
+                         step=step, pick=pick)
 
     def _branch_checked_out(self, number, error, repo, step=None):
         """The issue's branch is checked out in another folder, so no worktree can be made. A person has to free it;
@@ -485,9 +533,10 @@ class Dispatcher:
         return "held"
 
     def _run(self, issue, prompt, model, session_id, escalated=False, why=None, repo=None, shipping=False,
-             workspace_error=None, step=None):
-        """One Claude run and what follows from its outcome. With a workflow `step` the run uses the step's agent
-        (its spec applied) and turn cap, and leaves the issue's status and assignee to the workflow."""
+             workspace_error=None, step=None, pick=None):
+        """One run and what follows from its outcome. With a workflow `step` the run uses the step's agent (its spec
+        applied) and turn cap, and leaves the issue's status and assignee to the workflow. `pick` is the caller's
+        _pick_engine (None: pick now); that engine's model settings apply."""
         number = issue["number"]
         agent = step.agent if step else self.agent
         state = sessions.get(self.agent.name, number)
@@ -495,7 +544,8 @@ class Dispatcher:
         left = policy.iterations_left(agent, done_runs)
         if left == 0:
             return self._iteration_limit(number, done_runs, step)
-        engine = self._engine(agent)
+        pick = pick or self._pick_engine(number)
+        engine, agent = self._on(pick, agent)
         requested, model = model, engine.model(model)   # caps are keyed by the agent's model settings
         live_id = session_id or str(uuid.uuid4())
         limits = policy.run_limits(agent, requested)
@@ -530,9 +580,12 @@ class Dispatcher:
         try:                                                  # the lease is released even if the bookkeeping raises
             started = _now()
             run_id = run_log.start(self.agent.name, number, done_runs + 1, model, live_id, bool(session_id),
-                                   issue["status"], _iso(started))
+                                   issue["status"], _iso(started), engine=engine.name)
+            # another engine's stored session can't be resumed by this one: drop it with the relabel, so a run that
+            # dies before storing its own session leaves no session under the wrong engine
+            switched = {} if self._made_by(state) == engine.name else {"session_id": ""}
             sessions.update(self.agent.name, number, running=True, runs=done_runs + 1, last_model=model,
-                            live_session_id=live_id, started_at=_iso(started))
+                            engine=engine.name, live_session_id=live_id, started_at=_iso(started), **switched)
             if not step:                    # a workflow sets the status itself
                 self._mark_picked_up(issue)
             runtime_before = self._runtime_snapshot(number, guard)
@@ -564,7 +617,7 @@ class Dispatcher:
         if step:
             step.summary = summary
         if outcome != policy.LIMITED:
-            self._pause.succeeded()
+            self._pauses.of(engine.name).succeeded()
         log_name = log_path.name if log_path else "none"
         run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
                        cost, reported, stats, log_path.name if log_path else None)
@@ -574,24 +627,24 @@ class Dispatcher:
         changed, diff_log = self._runtime_changes(number, guard, runtime_before, log_path)
         if changed:
             if outcome == policy.LIMITED:
-                self._pause_for_limit(number, reset_at)   # the usage limit still holds for the other issues
+                self._pause_for_limit(number, reset_at, engine, pick)   # the usage limit still holds for the other issues
             return self._runtime_changed(number, changed, diff_log.name, step)
 
         if outcome == policy.LIMITED:
             sessions.update(self.agent.name, number, runs=done_runs)   # a limited run is not an iteration
-            self._pause_for_limit(number, reset_at)
+            self._pause_for_limit(number, reset_at, engine, pick)
             return policy.LIMITED
 
-        if outcome == "escalate" and model != engine.model(self.agent.model_escalate) and not escalated:
+        if outcome == "escalate" and model != engine.model(agent.model_escalate) and not escalated:
             sessions.update(self.agent.name, number, escalated=True)
             reason = comment or summary
-            self._comment(number, f"{self.agent.display_name}: escalating to {self.agent.model_escalate}", reason)
+            self._comment(number, f"{self.agent.display_name}: escalating to {agent.model_escalate}", reason)
             follow_up = (f"You are continuing issue #{number} on a stronger model because the previous run "
                          f"escalated. Re-check where the work stands, then carry on. "
                          f"End with the same structured outcome.")
-            return self._run(issue, follow_up, self.agent.model_escalate,
+            return self._run(issue, follow_up, agent.model_escalate,
                              (result or {}).get("session_id"), escalated=True, repo=repo, shipping=shipping,
-                             step=step)
+                             step=step, pick=pick)
         if outcome == "escalate":
             outcome = "needs_input"
             comment = comment or f"<p>Escalation was requested on {model}, which is already the top model.</p>"
@@ -600,7 +653,8 @@ class Dispatcher:
             # Ship in a fresh session: the implementing session's context would be re-read on every ship call.
             log(f"#{number} ready to ship, starting a fresh ship session", self.agent.name)
             return self._run(issue, policy.render_ship_prompt(self.agent, issue, repo, handoff), requested, None,
-                             escalated=escalated, why="fresh ship session", repo=repo, shipping=True, step=step)
+                             escalated=escalated, why="fresh ship session", repo=repo, shipping=True, step=step,
+                             pick=pick)
         if outcome == "ready_to_ship":
             outcome = "failed"
             summary = f"reported ready_to_ship where it can't be used: {summary}"
@@ -686,23 +740,28 @@ class Dispatcher:
             return "failed"
         return policy.PR_OPENED
 
-    def _pause_for_limit(self, number, reset_at):
-        """Stop dispatching until the limit resets (or an exponential backoff); comment once if it is long. Workers
-        that hit the same limit together find the pause already running and add nothing."""
-        until = self._pause.hit(reset_at)
+    def _pause_for_limit(self, number, reset_at, engine, pick):
+        """Stop dispatching on the engine until its limit resets (or an exponential backoff); comment once if it is
+        long. Workers that hit the same limit together find the pause already running and add nothing. Runs go to
+        the agent's fallbackEngine meanwhile, when it has one that isn't paused."""
+        until = self._pauses.of(engine.name).hit(reset_at)
+        what = f"{_label(number)} hit a {engine.label} usage limit"
         if until is None:
-            log(f"#{number} hit a Claude usage limit: queue already paused; re-queued without counting an "
-                f"iteration", self.agent.name)
+            log(f"{what}: {engine.name} already paused; re-queued without counting an iteration", self.agent.name)
             return
         seconds = (until - _now()).total_seconds()
         until_text = until.strftime("%Y-%m-%d %H:%M")
-        log(f"#{number} hit a Claude usage limit: queue paused until {until_text}; re-queued without counting an "
-            f"iteration", self.agent.name)
-        if seconds > self.agent.limit_comment_hours * 3600 and not self.dry_run:
+        log(f"{what}: {engine.name} paused until {until_text}; re-queued without counting an iteration",
+            self.agent.name)
+        choice = pick[1]
+        other = {choice.engine: choice.fallback, choice.fallback: choice.engine}.get(engine.name, "")
+        if other and not self._pauses.of(other).active:
+            return                          # the issue runs again at once, on the agent's other engine
+        if seconds > self.agent.limit_comment_hours * 3600 and not self.dry_run and isinstance(number, int):
             try:
-                self._comment(number, f"{self.agent.display_name}: paused on Claude usage limit",
-                              f"<p>Claude's usage limit was reached. Talos is paused until about {until_text} and will "
-                              f"then run this issue again; nothing is needed from you.</p>", escaped=True)
+                self._comment(number, f"{self.agent.display_name}: paused on {engine.label} usage limit",
+                              f"<p>{engine.label}'s usage limit was reached. Talos is paused until about {until_text} "
+                              f"and will then run this issue again; nothing is needed from you.</p>", escaped=True)
             except TalosError as e:
                 log(f"#{number} limit comment failed: {e}", self.agent.name)
 

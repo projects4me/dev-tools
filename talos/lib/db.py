@@ -205,6 +205,9 @@ MIGRATIONS = (
     ("aga_incidents", "outcome", "TEXT"),
     ("aga_incidents", "cost_usd", "REAL DEFAULT 0"),
     ("aga_holds", "condition", "TEXT"),           # "docker": given back when Docker is ok, `until` is the latest
+    ("issues", "engine", "TEXT"),                 # the engine (engines/) that made session_id; NULL: told by last_model
+    ("records", "engine", "TEXT"),                # the same for a record's session
+    ("runs", "engine", "TEXT"),                   # the engine the run was made with; NULL: told by model
 )
 
 _init_lock = threading.Lock()

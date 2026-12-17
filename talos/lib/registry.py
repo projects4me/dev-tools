@@ -3,7 +3,9 @@
 import json
 import os
 import sys
+import dataclasses
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from . import agent_spec, engines
 from .pool import Limits
@@ -120,6 +122,8 @@ class Agent:
     test_slots: int = 0                 # test slots to lease per run (0 = max_parallel; at most TEST_SLOTS in p4m.env)
     runner: dict = field(default_factory=dict)       # where runs execute: {} / {"type": "local"} or a container (container.py)
     engine: str = engines.DEFAULT       # the coding-agent CLI its runs use (engines/: "claude")
+    fallback_engine: str = ""           # the engine runs go to while `engine` is paused on a usage limit ("" = none)
+    engine_settings: dict = field(default_factory=dict)   # engine -> Agent fields its runs use (agent.json `engines`)
     dispatch: str = "status"            # "status": works issues assigned to it by their status (actions);
                                         # "workflow": runs the Run agent steps Gaia's workflows send it (workflow_steps.py)
     extra: dict = field(default_factory=dict)
@@ -249,6 +253,7 @@ def read_auto_merge_milestones(name):
 
 
 LIMIT_KEYS = ("maxParallel", "maxParallelByRepo", "maxParallelByModel", "testSlots")   # live (live_limits.py)
+ENGINE_KEYS = ("engine", "fallbackEngine", "engines")       # live (live_engines.py)
 
 
 def _count(value):
@@ -324,14 +329,95 @@ def load_gaia_template():
     return _issues_agent(GAIA_TEMPLATE.parent, GAIA_TEMPLATE, local, raw, "", {"default": ""}, "")
 
 
-def _engine(path, raw, kind):
+def _engine(path, raw, kind, runner=None):
     """The agent's `engine` setting, checked against the engines Talos has (default claude), the agent kinds it can
-    run and its runner."""
+    run and its runner (`runner`, default the file's)."""
     engine = raw.get("engine", engines.DEFAULT)
     if not isinstance(engine, str) or engine not in engines.ENGINES:
         raise TalosError(f"{path}: engine must be one of {', '.join(engines.ENGINES)}")
-    check_engine(path, engines.get(engine), kind, raw.get("runner"))
+    check_engine(path, engines.get(engine), kind, raw.get("runner") if runner is None else runner)
     return engine
+
+
+class EngineChoice(NamedTuple):
+    """An issues agent's engine settings: the engine its runs use, the one they fall back to while it is paused on a
+    usage limit ("" = none), and per engine the Agent fields its runs use instead of the agent's own."""
+    engine: str
+    fallback: str
+    settings: dict
+
+
+def parse_engines(path, raw, kind, runner=None):
+    """agent.json `engine`, `fallbackEngine` and `engines: {"<engine>": {"model": {"default", "escalate",
+    "byComplexity"}, "limitsByModel": {...}}}`, validated. An engine's `model` replaces the agent's model settings for
+    its runs (escalate defaults to its default, byComplexity to none); its `limitsByModel` replaces the agent's.
+    `runner` is the runner the engines are checked against (default the file's; a live reload passes the one the
+    process started with, since `runner` takes a restart)."""
+    runner = raw.get("runner") if runner is None else runner
+    engine = _engine(path, raw, kind, runner)
+    fallback = raw.get("fallbackEngine")
+    if fallback is None or fallback == "":
+        fallback = ""
+    else:
+        if not isinstance(fallback, str) or fallback not in engines.ENGINES:
+            raise TalosError(f"{path}: fallbackEngine must be one of {', '.join(engines.ENGINES)}")
+        if fallback == engine:
+            raise TalosError(f"{path}: fallbackEngine is the agent's engine ({engine}); name another or remove it")
+        check_engine(f"{path}: fallbackEngine", engines.get(fallback), kind, runner)
+    blocks = raw.get("engines", {})
+    if not isinstance(blocks, dict):
+        raise TalosError(f"{path}: engines must map engine names to {{\"model\": ..., \"limitsByModel\": ...}}")
+    settings = {}
+    for name, block in blocks.items():
+        if name not in engines.ENGINES:
+            raise TalosError(f"{path}: engines.{name}: no such engine ({', '.join(engines.ENGINES)})")
+        if not isinstance(block, dict):
+            raise TalosError(f"{path}: engines.{name} must be an object")
+        settings[name] = _engine_fields(f"{path}: engines.{name}", block)
+    if fallback:
+        model = settings.get(fallback, {}).get("model_default") or (raw.get("model") or {}).get("default")
+        if model and engines.owner(model) not in (fallback, engines.DEFAULT):
+            raise TalosError(f"{path}: the {fallback} fallbackEngine can't run the model {model}; "
+                             f"set engines.{fallback}.model")
+    return EngineChoice(engine, fallback, settings)
+
+
+def _engine_fields(where, block):
+    """The Agent fields one `engines.<name>` block sets."""
+    fields = {}
+    model = block.get("model")
+    if model is not None:
+        if not isinstance(model, dict) or not isinstance(model.get("default"), str) or not model["default"].strip():
+            raise TalosError(f"{where}.model needs a default model name")
+        escalate = model.get("escalate") or model["default"]
+        if not isinstance(escalate, str) or not escalate.strip():
+            raise TalosError(f"{where}.model.escalate must be a model name")
+        by_complexity = model.get("byComplexity", {})
+        if not isinstance(by_complexity, dict) or not all(isinstance(v, str) and v.strip()
+                                                          for v in by_complexity.values()):
+            raise TalosError(f"{where}.model.byComplexity must map issue complexities to model names")
+        fields.update(model_default=model["default"].strip(), model_escalate=escalate.strip(),
+                      model_by_complexity={str(k): v.strip() for k, v in by_complexity.items()})
+    limits = block.get("limitsByModel")
+    if limits is not None:
+        if not isinstance(limits, dict) or not all(isinstance(v, dict) and all(_number(n) for n in v.values())
+                                                   for v in limits.values()):
+            raise TalosError(f"{where}.limitsByModel must map model names to {{\"maxTurns\", \"maxBudgetUsd\"}} "
+                             f"numbers")
+        fields["limits_by_model"] = {str(k): dict(v) for k, v in limits.items()}
+    return fields
+
+
+def _number(value):
+    """True for a limit value policy.run_limits can take: a number, or null for none."""
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
+
+
+def on_engine(agent, engine, settings=None):
+    """The agent as its runs on `engine` see it: with that engine's model and limitsByModel settings (`settings`: an
+    EngineChoice.settings, default the agent's as loaded)."""
+    fields = (agent.engine_settings if settings is None else settings).get(engine)
+    return dataclasses.replace(agent, **fields) if fields else agent
 
 
 def check_engine(where, engine, kind, runner):
@@ -363,6 +449,7 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
     if dispatch not in DISPATCH:
         raise TalosError(f"{path}: dispatch must be one of {', '.join(DISPATCH)}")
     limits = parse_limits(path, raw, installed_test_slots)
+    choice = parse_engines(path, raw, kind)
     actions = {status: Action(prompt=a["prompt"], resume=bool(a.get("resume")))
                for status, a in raw["actions"].items()}
     return Agent(
@@ -403,7 +490,9 @@ def _issues_agent(folder, path, local, raw, role_prompt, model, gaia_env):
         max_parallel_by_model=limits.by_model,
         test_slots=limits.test_slots,
         runner=dict(runner),
-        engine=_engine(path, raw, kind),
+        engine=choice.engine,
+        fallback_engine=choice.fallback,
+        engine_settings=choice.settings,
         dispatch=dispatch,
         extra={k: raw[k] for k in ("knowledgeMap", "ideaSource") if k in raw},
         hold_max_hours=float(raw.get("holdMaxHours", 72)),

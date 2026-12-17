@@ -6,6 +6,7 @@ class Engine:
     Runner, then reads the run back through `result`, `usage` and `read_limit`; Talos finds the binary at start with
     `locate`. The result dict is the one policy.read_outcome reads (the `claude -p --output-format json` shape)."""
     name = ""
+    label = ""                  # its name in log lines and comments (e.g. "Claude")
     config_key = ""             # config.json key naming its binary (e.g. claudeBin)
     kinds = ("issues", "ideas", "events")   # the agent kinds (registry.py) it can run
     local_only = False          # True = runs on this machine only (no container runner)

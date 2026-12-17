@@ -254,7 +254,7 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(tracker._issue["assignee"], AGENT_ID)
         self.assertEqual(sessions.get("odysseus", 42)["runs"], 0)
         self.assertEqual(run_log.recent(1)[0]["outcome"], policy.LIMITED)
-        self.assertGreater(d_holder["d"]._pause.until, reset)
+        self.assertGreater(d_holder["d"]._pauses.of("claude").until, reset)
         self.assertEqual(len(tracker.comments), 1)   # 3h pause is longer than the 1h default
 
     def new_dispatcher(self, **agent_overrides):
@@ -286,7 +286,7 @@ class DispatcherTest(unittest.TestCase):
                 t.join(10)
         self.assertEqual(outcomes, [policy.LIMITED] * 3)
         self.assertEqual(len(d.tracker.comments), 1)
-        self.assertEqual(d._pause._streak, 1)
+        self.assertEqual(d._pauses.of("claude")._streak, 1)
 
     def test_a_limited_issue_goes_back_to_the_front(self):
         d = self.new_dispatcher()

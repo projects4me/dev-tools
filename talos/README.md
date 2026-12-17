@@ -447,7 +447,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `handoffStatuses` | status for `needs_input`, `blocked`, `failed`, `limit` (defaults `feedback`, `pending`, `pending`, `pending`) |
 | `actions` | status → `{prompt, resume}`; placeholders `{issue}`, `{repo}`, `{project}`, `{status}` (never issue text) |
 | `model.default`, `model.byComplexity`, `model.escalate` | e.g. `sonnet`; `{simple: sonnet, complex: opus}`; `opus` |
-| `limitCommentHours` | A Claude usage/rate-limit pause pauses the whole queue until the reset (exponential backoff when none is given) and re-queues the issue without counting an iteration; the issue gets one comment only when the pause is longer than this many hours (default 1) |
+| `limitCommentHours` | A usage/rate-limit pause pauses the queue on that engine until the reset (exponential backoff when none is given; see [Engines](#engines)) and re-queues the issue without counting an iteration; the issue gets one comment only when the pause is longer than this many hours (default 1) |
 | `maxIterations` | Claude runs per issue before a human must look (0 = no limit; default 10) |
 | `maxTurns` | turns per run (`claude --max-turns`); when reached, the issue goes back as `needs_input` with the session kept, so assigning it back resumes it (0 = no limit; Odysseus: 80) |
 | `limitsByModel` | model → `{maxTurns, maxBudgetUsd}` for runs on that model, in place of `maxTurns`; `maxBudgetUsd` is `claude --max-budget-usd` and, when reached, hands the issue back like the turn cap (Odysseus: sonnet 80 turns; opus 150 turns and $15 per run) |
@@ -463,7 +463,9 @@ their events), and an env file with its `GAIA_*` credentials.
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
-| `engine` | the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run |
+| `engine` | **live** (issues agents): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
+| `fallbackEngine` | **live**: the engine runs go to while `engine` is paused on a usage limit (empty = none: the queue waits) |
+| `engines` | **live**: engine → `{model, limitsByModel}` used in place of `model` and `limitsByModel` for runs on that engine, e.g. `{"agy": {"model": {"default": "gemini-4-neon-high"}}}` |
 
 **Live settings.** The settings marked **live** take effect while `talos run` is running (see
 [Parallel runs](#parallel-runs)); every other one is read at startup, and a change to it is logged once as
@@ -475,6 +477,41 @@ Talos finds the CLI at startup. When an empty `claudeBin` found a binary that is
 extension update deletes the old folder), the next launch finds it again and logs the switch once
 (`lib/claude_cli.py`); a configured `claudeBin` is never replaced. `agyBin` names the Antigravity CLI the same way
 (empty = PATH); it is looked up the first time an agy run needs it, so a machine without agy fails only agy runs.
+
+### Engines
+
+An issues agent's runs use one coding-agent CLI, its engine (`lib/engines/`: `claude` or `agy`). Talos only: Gaia
+agent specs are unchanged. The settings are read live from agent.json and agent.local.json (the
+`gaia-runtime/template.json` pair for Gaia-declared agents, `lib/live_engines.py`), so the next run takes an edit
+without a restart; runs in flight are never touched.
+
+```json
+"engine": "claude",
+"fallbackEngine": "agy",
+"engines": {
+  "agy": {"model": {"default": "gemini-4-neon-high", "byComplexity": {"complex": "gemini-4-neon-high"}},
+          "limitsByModel": {"gemini-4-neon-high": {"maxTurns": 120}}}
+}
+```
+
+- **Per run:** `talos dispatch <agent> N --engine agy` runs one issue on another engine (no fallback then).
+- **Models and limits per engine:** `engines.<engine>.model` (`default`, `escalate` defaulting to it, `byComplexity`
+  defaulting to none) and `limitsByModel` replace the agent's (or its Gaia spec's) for runs on that engine. Without
+  them a run on agy maps a Claude model name to agy's default model; Claude can't map a Gemini name, so an agy agent
+  with `fallbackEngine: "claude"` needs `engines.claude.model` (Talos refuses the settings otherwise). agy reports no
+  cost, so `maxBudgetUsd` does not apply to it. A live edit is checked against the runner Talos started with
+  (`runner` takes a restart), and one run reads the settings once.
+- **Sessions:** the `issues` and `records` tables keep the engine that made each session (`engine`; older rows: the
+  engine that owns the stored model). Neither CLI can resume the other's session, so a run on another engine starts
+  fresh; a resumable action's fresh session gets the hand-off note: which engine worked before, how its last run
+  ended (outcome and summary), then the catch-up from the issue thread and the branch.
+- **Usage limits per engine:** a usage limit pauses only that engine (`lib/usage_pause.py`); agy gives no reset time,
+  so its pause always backs off. With `fallbackEngine`, an issue stopped by the limit is re-queued and runs at once on
+  the fallback engine (with that engine's models), and the queue keeps going there until the agent's engine is free
+  again; no pause comment is written then. With both paused, the queue waits for whichever pause ends first. Fall back
+  from Claude to agy only with Gemini models: Claude through agy is billed pay-as-you-go.
+- **Shown:** `talos runs` has an engine column (the `runs.engine` column), `talos status` names the engine of each
+  running and earlier issue, and `talos check` checks the fallback engine's binary too.
 
 ### The agy engine (Google Antigravity)
 
@@ -491,7 +528,7 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   as the run's live session at once, so `talos status` shows the run's agy transcript
   (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`), which also gives the run's
   token stats. A run that ends before `init` keeps the issue's previous session. A session is resumed only by the
-  engine that made it (told by the stored model), so switching an issue with `--engine` starts a new session.
+  engine that made it (see [Engines](#engines)), so switching an issue's engine starts a new session.
 - **Limits:** agy has no turn or cost cap. The turn cap becomes `--print-timeout` (one minute per turn, 240 minutes
   without a cap; a stop there hands back like a turn-budget stop), and the process is killed 5 minutes after that.
   The turn cap and `maxParallelByModel` are looked up by the agent's model setting (e.g. `opus`); the budget cap doesn't
@@ -506,7 +543,7 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `Edit`, `WebSearch`) fails the run as not ready, because agy would allow it. A tool agy denied (`denied_actions`, or
   its stderr notice) makes the run `blocked` unless it still ended with a structured outcome.
 - **Limits of the account:** a quota or rate-limit error (`AGY_ERROR` status `RESOURCE_EXHAUSTED` or a quota/rate
-  reason) pauses the agent like a Claude usage limit; agy gives no reset time for a business account, so it backs off.
+  reason) pauses agy runs like a Claude usage limit pauses Claude runs (see [Engines](#engines)); agy gives no reset time for a business account, so it backs off.
 - Not yet: the workspace's `.agents/` files (MCP servers, the runtime guard hook, skills) and a per-run `HOME`
   (adt-5831); the MCP config, memory folder, guard and `repoSettings` Claude gets are not passed to agy.
 
