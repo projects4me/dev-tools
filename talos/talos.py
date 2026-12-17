@@ -9,10 +9,12 @@ import json
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 from lib import repo_sync_timer
 from lib import container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
@@ -20,7 +22,7 @@ from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
 from lib.agamemnon import wiring as agamemnon_wiring
-from lib import engines
+from lib import agy_permissions, engines, permission_inventory
 from lib.config import LISTENER, LOCAL_DIR, STATE_DIR, TALOS_DIR, WORKSPACE, TalosError, claude_bin, log, settings
 from lib.dispatcher import Dispatcher, lease_file
 from lib.events import setup as events_setup
@@ -651,6 +653,21 @@ def cmd_agents(args):
     return 0
 
 
+def cmd_permissions(args):
+    """What Talos' Claude runs used (their transcripts), against the agy permission profile of an issues agent."""
+    projects = Path.home() / ".claude" / "projects"
+    if not projects.is_dir():
+        raise TalosError(f"no Claude transcripts at {projects}")
+    inv = permission_inventory.scan(projects, WORKSPACE)
+    if args.json:
+        used = {p: len(i) for p, i in sorted(inv.issues.items()) if len(i) >= args.min_issues}
+        print(json.dumps({"transcripts": inv.transcripts, "programs": used}, indent=1))
+        return 0
+    profile = agy_permissions.rules(WORKSPACE, tempfile.gettempdir(), coding=True)
+    print("\n".join(permission_inventory.report(inv, lambda p: agy_permissions.allows(profile, p), args.min_issues)))
+    return 0
+
+
 def cmd_check(args):
     """Preflight: Claude CLI, Node listener dependencies, Hermes health, each agent's sign-in."""
     cfg = settings()
@@ -795,6 +812,12 @@ def build_parser():
     sp = sub.add_parser("agents", help="list registered agents")
     sp.add_argument("--agent")
     sp.set_defaults(func=cmd_agents)
+
+    sp = sub.add_parser("permissions", help="the programs and places Talos' Claude runs used (from their "
+                                            "transcripts), marked by whether agy's permission profile allows them")
+    sp.add_argument("--min-issues", type=int, default=2, help="list programs used in at least this many issues")
+    sp.add_argument("--json", action="store_true", help="print the programs as JSON (the test fixture's format)")
+    sp.set_defaults(func=cmd_permissions)
 
     sp = sub.add_parser("check", help="preflight checks")
     sp.add_argument("--agent")

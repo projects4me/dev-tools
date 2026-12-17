@@ -98,6 +98,19 @@ class RegistryTest(unittest.TestCase):
             registry.load_agent(self.folder)
         self.assertIn("shipPrompt", str(e.exception))
 
+    def test_agy_allow_commands_are_the_agy_runs_own(self):
+        self.overlay(engines={"agy": {"allowCommands": ["make", " gh "]}})
+        agent = registry.load_agent(self.folder)
+        self.assertEqual(registry.on_engine(agent, "agy").allow_commands, ("make", "gh"))
+        self.assertEqual(registry.on_engine(agent, "claude").allow_commands, ())
+
+    def test_allow_commands_must_be_names(self):
+        for bad in ("make", ["make", ""], [3]):
+            self.overlay(engines={"agy": {"allowCommands": bad}})
+            with self.subTest(bad=bad), self.assertRaises(TalosError) as e:
+                registry.load_agent(self.folder)
+            self.assertIn("allowCommands must be a list of program names", str(e.exception))
+
     def test_odysseus_run_policy(self):
         (self.local / "agent.local.json").write_text(json.dumps(
             {"acceptAssignmentsFrom": ["7"], "handoffTo": "7"}), encoding="utf-8")

@@ -60,6 +60,11 @@ hand and are not in a file.
 - `--mode auto` was refused here not for the account but because AppArmor restricts unprivileged user namespaces
   (`kernel.apparmor_restrict_unprivileged_userns = 1`); agy warns and continues in the default mode
   (`json-mode-auto-unavailable.stderr.txt`). `--mode accept-edits` works: file writes run without allow rules.
+- From Talos runs (adt-5842; paths changed to `/work/issue-1`): a denied command's step ends `ERROR` with
+  "permission check failed for unsandboxed ..." (`stream-command-denied.jsonl`); a denied read ends `DONE` with no
+  output, and only the result's `denied_actions` says a read was refused (`stream-read-denied.jsonl`). Only a named
+  rule per program works on a Team account (`command(*)`, `*`, `regex:` and `--dangerously-skip-permissions` don't),
+  and a run's `--settings` permissions replace those in the global settings.json instead of adding to them.
 
 ### Workspace files
 

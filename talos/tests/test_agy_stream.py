@@ -25,6 +25,7 @@ def replay(name):
 
 class Agent:
     allowed_tools, denied_tools, permission_mode = ["Bash(git diff:*)"], [], "dontAsk"
+    kind, allow_commands = "ideas", ()
 
 
 class AgyStreamTest(unittest.TestCase):
