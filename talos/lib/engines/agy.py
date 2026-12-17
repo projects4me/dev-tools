@@ -10,19 +10,24 @@ What agy does differently from `claude -p` (recorded in tests/fixtures/agy/READM
   `agy login --status` is checked before each run;
 - permissions are --settings rules (command(<prefix>), mcp(<server>/<tool>)) translated from allowedTools and
   deniedTools; a tool agy denied ends the run SUCCESS with `denied_actions`, which is a blocked outcome here;
-- the result has no cost, `status` instead of is_error, and a machine-readable `AGY_ERROR:` line on stderr.
+- the result has no cost (its tokens are priced from config `agyPrices` instead, prices.py), `status` instead of
+  is_error, and a machine-readable `AGY_ERROR:` line on stderr.
 The workspace files agy reads (.agents/: MCP servers, hooks, skills) are prepared elsewhere (adt-5831).
 """
 
+import html
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from ..config import OUTCOME_SCHEMA, TalosError
+from .. import agy_permissions
+from .. import prices
+from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
 from ..runner import Launch
 from .agy_events import AgyEvents
 from .base import Engine
@@ -39,6 +44,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 NO_RULE = {"Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TodoWrite", "Task"}   # no agy permission needed
 LIMIT_STATUSES = {"RESOURCE_EXHAUSTED"}
 LIMIT_REASON = re.compile(r"quota|rate.?limit|resource.?exhausted|usage.?limit", re.I)
+PRICES_KEY = "agyPrices"         # config: model -> USD per million input, output and cacheRead tokens
 DENIED_NOTICE = "auto-denied"       # agy's stderr hint when it denied a tool it could not ask about
 
 
@@ -87,6 +93,10 @@ def permission_args(agent):
                                                                               "bypassPermissions"):
         cmd += ["--mode", "accept-edits"]
     allow, _ = permission_rules(agent.allowed_tools)
+    own = [r[len("command("):-1] for r in allow if r.startswith("command(")]
+    profile = agy_permissions.rules(WORKSPACE, tempfile.gettempdir(), own, coding=agent.kind == "issues",
+                                    extra=agent.allow_commands)
+    allow += [r for r in profile if r not in allow]
     deny, _ = permission_rules(agent.denied_tools)
     permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
     if permissions:
@@ -188,7 +198,7 @@ def read_output(stdout, stderr, returncode):
             return None
         found = {"conversation_id": "", "status": "ERROR", "error": (stderr or stdout or "")[-1500:]}
     return {**found, "exit_code": returncode, "agy_error": agy_error(stderr),
-            "denied_notice": DENIED_NOTICE in (stderr or "")}
+            "denied_notice": DENIED_NOTICE in (stderr or ""), "denied_steps": agy_permissions.denied_steps(stdout)}
 
 
 def normalise(raw):
@@ -199,7 +209,7 @@ def normalise(raw):
     error = raw.get("agy_error") or {}
     out = {"session_id": raw.get("conversation_id") or None, "total_cost_usd": None,
            "num_turns": raw.get("num_turns"), "usage": raw.get("usage"),
-           "result": raw.get("response") or raw.get("error") or error.get("short_error") or "",
+           "result": raw.get("response") if raw.get("status") == "SUCCESS" else failure_text(raw, error),
            "agy_status": raw.get("status"), "finished_reason": raw.get("finished_reason"), "agy_error": error or None}
     if raw.get("status") != "SUCCESS":
         if raw.get("finished_reason") == "print_timeout" or error.get("reason") == "print_timeout":
@@ -208,12 +218,29 @@ def normalise(raw):
     denied = raw.get("denied_actions") or []
     if (denied or raw.get("denied_notice")) and not raw.get("structured_output"):
         names = ", ".join(sorted({str(d.get("display_name") or d.get("action") or "?") for d in denied})) or "a tool"
+        steps = raw.get("denied_steps") or []
+        what = "; ".join(steps) if steps else names
+        listed = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in steps)
         return {**out, "is_error": False, "subtype": "success", "denied_actions": denied, "structured_output": {
-            "outcome": "blocked", "summary": f"agy denied {names}: no permission rule allows it",
-            "comment": f"<p>agy denied {names} because no permission rule allows it, so the run stopped without "
-                       f"finishing. Add the tool to the agent's allowedTools (Talos turns them into agy rules) or "
-                       f"assign the issue back to try again.</p>"}}
+            "outcome": "blocked", "summary": f"agy denied {what}: no permission rule allows it",
+            "comment": f"<p>agy denied {html.escape(names)} because no permission rule allows it, so the run stopped "
+                       f"without finishing.</p>{f'<ul>{listed}</ul>' if listed else ''}<p>Add the program to "
+                       f"<code>engines.agy.allowCommands</code> in the agent's settings (or to the profile in "
+                       f"<code>talos/lib/agy_permissions.py</code>; <code>talos permissions</code> lists what runs "
+                       f"use) and assign the issue back.</p>"}}
     return {**out, "is_error": False, "subtype": "success", "structured_output": raw.get("structured_output")}
+
+
+def failure_text(raw, error):
+    """What a failed run's result says: agy's error first (with its error id), then the agent's last reply, which on
+    its own reads like progress (#5735 ended on a 404 after "Waiting for the tests to finish")."""
+    text = str(raw.get("error") or error.get("short_error") or "")
+    if error.get("error_id"):
+        text += f" (error id {error['error_id']})"
+    reply = (raw.get("response") or "").strip()
+    if reply:
+        text = f"{text}\nLast reply: {reply}" if text else reply
+    return text
 
 
 def transcript(session_id):
@@ -387,3 +414,6 @@ class AntigravityEngine(Engine):
 
     def read_limit(self, result, now):
         return read_limit(result, now)
+
+    def notional_cost(self, model, stats):
+        return prices.notional_cost(prices.table(PRICES_KEY), model, stats)

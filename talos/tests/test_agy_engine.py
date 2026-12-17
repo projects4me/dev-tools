@@ -12,8 +12,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import db, dispatcher as dispatcher_mod, engines, policy, registry, runner  # noqa: E402
-from lib.config import OUTCOME_SCHEMA, TalosError  # noqa: E402
+from lib import agy_permissions, db, dispatcher as dispatcher_mod, engines, policy, registry, runner  # noqa: E402
+from lib import prices  # noqa: E402
+from lib.config import OUTCOME_SCHEMA, WORKSPACE, TalosError  # noqa: E402
 from lib.engines import agy  # noqa: E402
 from test_agy_fixtures import FIXTURES, text  # noqa: E402
 from test_dispatcher import StubTracker  # noqa: E402
@@ -32,7 +33,7 @@ def output(name):
 def outcome_of(name, returncode=0):
     stdout, stderr = output(name)
     result = agy.normalise(agy.read_output(stdout, stderr, returncode))
-    return result, policy.read_outcome(result, NOW, limit=agy.read_limit)
+    return result, policy.read_outcome(result, NOW, limit=agy.read_limit, who=agy.AntigravityEngine.label)
 
 
 class CommandTest(unittest.TestCase):
@@ -51,10 +52,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-carbon-high")
         self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "80m")       # the 80-turn cap, as time
         self.assertEqual(cmd[cmd.index("--mode") + 1], "accept-edits")
-        settings = json.loads(cmd[cmd.index("--settings") + 1])
-        self.assertEqual(settings, {"permissions": {
-            "allow": ["command(dev-tools/ai/ai)", "command(git diff)", "mcp(gaia/*)", "mcp(mnemosyne/facts)"],
-            "deny": ["command(git push)"]}})
+        settings = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]
+        self.assertEqual(settings["allow"][:4], ["command(dev-tools/ai/ai)", "command(git diff)", "mcp(gaia/*)",
+                                                 "mcp(mnemosyne/facts)"])
+        self.assertEqual(settings["allow"][4:], [r for r in agy_permissions.rules(
+            WORKSPACE, tempfile.gettempdir(), ["dev-tools/ai/ai", "git diff"], coding=True)
+            if r not in settings["allow"][:4]])                # the profile follows, without repeats
+        self.assertEqual(settings["deny"], ["command(git push)"])
         self.assertNotIn("--conversation", cmd)
         self.assertNotIn("--max-budget-usd", cmd)
 
@@ -69,11 +73,16 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--model") + 1], agy.DEFAULT_MODEL)
         self.assertEqual(cmd[cmd.index("--print-timeout") + 1], f"{agy.NO_CAP_MINUTES}m")
 
-    def test_no_edit_tools_and_no_rules_leave_agys_default_mode(self):
-        cmd = self.engine.command("agy", make_agent(allowed_tools=["Read"], permission_mode="dontAsk"), "x",
-                                  limits=LIMITS)
+    def test_no_edit_tools_leave_agys_default_mode_and_an_ideas_agent_only_reads(self):
+        agent = make_agent(kind="ideas", allowed_tools=["Read"], permission_mode="dontAsk")
+        cmd = self.engine.command("agy", agent, "x", limits=LIMITS)
         self.assertNotIn("--mode", cmd)
-        self.assertNotIn("--settings", cmd)
+        self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), {"permissions": {"allow": [
+            f"read_file({WORKSPACE.as_posix()})", f"read_file({Path(tempfile.gettempdir()).as_posix()})"]}})
+
+    def test_the_agents_allow_commands_add_to_the_profile(self):
+        cmd = self.engine.command("agy", make_agent(kind="ideas", allow_commands=("make",)), "x", limits=LIMITS)
+        self.assertIn("command(make)", json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["allow"])
 
     def test_permission_rules_translate_claudes_tool_rules(self):
         rules, skipped = agy.permission_rules(["Bash(git status:*)", "Bash(npm test *)", "Bash(ls)", "Bash",
@@ -166,12 +175,20 @@ class ResultTest(unittest.TestCase):
         self.assertEqual((read[0], read[5]), ("failed", "run_error"))     # no structured outcome
 
     def test_a_denied_tool_is_a_blocked_outcome(self):
-        for name in ("json-denied-action.json", "stream-tool-denied.jsonl"):
+        for name, denied in (("json-denied-action.json", "agy denied Bash:"),
+                             ("stream-tool-denied.jsonl", "agy denied run_command: sleep 8 && echo finished-sleep:")):
             with self.subTest(name):
                 result, read = outcome_of(name)
                 self.assertEqual(read[0], "blocked")
-                self.assertIn("agy denied Bash", read[1])
+                self.assertIn(denied, read[1])
+                self.assertIn("engines.agy.allowCommands", read[2])
                 self.assertEqual(result["denied_actions"], [{"action": "command", "display_name": "Bash"}])
+
+    def test_a_denied_read_names_the_file(self):
+        result, read = outcome_of("stream-read-denied.jsonl")
+        self.assertEqual(read[0], "blocked")
+        self.assertIn("read_file: /work/issue-1/.claude/skills/start-issue/SKILL.md", read[1])
+        self.assertIn("<li><code>read_file: /work/issue-1/.claude/skills/start-issue/SKILL.md</code></li>", read[2])
 
     def test_a_denied_tool_worked_around_keeps_the_outcome(self):
         raw = json.loads(text("json-denied-action.json"))
@@ -189,6 +206,16 @@ class ResultTest(unittest.TestCase):
         self.assertTrue(result["is_error"])
         self.assertEqual((read[0], read[5]), ("failed", "run_error"))
         self.assertIn("no-such-model", read[1])
+
+    def test_an_error_after_progress_reports_the_error_not_the_progress(self):
+        # adt-5843: #5735's ship run ended on a 404 after the agent had written progress notes
+        result, read = outcome_of("stream-error-after-progress.jsonl", returncode=1)
+        self.assertEqual(read[0], "failed")
+        self.assertTrue(read[1].startswith("Antigravity (agy) run ended with error: NOT_FOUND (code 404): Requested "
+                                           "entity was not found. (error id 7471be4e-24cf-461d-b2e6-69cad439c464-79)"),
+                        read[1])
+        self.assertIn("Last reply: Running `design-reviewer`", read[1])
+        self.assertNotIn("Claude", read[1])
 
     def test_a_print_timeout_stops_at_the_time_budget(self):
         result, read = outcome_of("json-print-timeout.json", returncode=3)
@@ -259,6 +286,18 @@ class TranscriptTest(unittest.TestCase):
                                                      "22:21:24 says: done"])
         with mock.patch.object(runner, "transcript", lambda sid: None):
             self.assertEqual(engines.live_transcript("nope"), (None, None))
+
+
+class EngineNotionalCostTest(unittest.TestCase):
+    STATS = {"input_tokens": 2_000_000, "cache_read_tokens": 4_000_000, "output_tokens": 500_000}
+    PRICES = {"gemini-4-neon-high": {"input": 1.25, "output": 10, "cacheRead": 0.25}}
+
+    def test_the_engine_prices_its_tokens_from_config_agy_prices(self):
+        with mock.patch.object(prices, "settings", lambda: {"agyPrices": self.PRICES}):
+            self.assertAlmostEqual(engines.get("agy").notional_cost("gemini-4-neon-high", self.STATS), 8.5)
+        with mock.patch.object(prices, "settings", lambda: {}):
+            self.assertIsNone(engines.get("agy").notional_cost("gemini-4-neon-high", self.STATS))
+        self.assertIsNone(engines.get("claude").notional_cost("claude-sonnet-5-5", self.STATS))
 
 
 class LocateTest(unittest.TestCase):

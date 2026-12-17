@@ -49,6 +49,9 @@ hand and are not in a file.
 - `json-print-timeout.json`: `--print-timeout 5s` ends with `status: ERROR`, `finished_reason: print_timeout`, exit
   code 3, `AGY_ERROR` reason `print_timeout`.
 - `json-resume.json`: `--conversation <id>` resumes; the id stays the same and `num_turns` counts both turns.
+- `stream-error-after-progress.jsonl` (+ `.stderr.txt`; the `result` event of #5735's ship run on 2026-12-17, its
+  echoed `json_schema` left out): a run that fails after the agent has replied keeps that reply in `response`, with
+  the error in `error` and in `AGY_ERROR` (`NOT_FOUND`, `error_code` 404, `retryable: false`, `error_id`).
 
 ### Permissions
 
@@ -60,6 +63,11 @@ hand and are not in a file.
 - `--mode auto` was refused here not for the account but because AppArmor restricts unprivileged user namespaces
   (`kernel.apparmor_restrict_unprivileged_userns = 1`); agy warns and continues in the default mode
   (`json-mode-auto-unavailable.stderr.txt`). `--mode accept-edits` works: file writes run without allow rules.
+- From Talos runs (adt-5842; paths changed to `/work/issue-1`): a denied command's step ends `ERROR` with
+  "permission check failed for unsandboxed ..." (`stream-command-denied.jsonl`); a denied read ends `DONE` with no
+  output, and only the result's `denied_actions` says a read was refused (`stream-read-denied.jsonl`). Only a named
+  rule per program works on a Team account (`command(*)`, `*`, `regex:` and `--dangerously-skip-permissions` don't),
+  and a run's `--settings` permissions replace those in the global settings.json instead of adding to them.
 
 ### Workspace files
 
