@@ -478,6 +478,7 @@ Talos finds the CLI at startup. When an empty `claudeBin` found a binary that is
 extension update deletes the old folder), the next launch finds it again and logs the switch once
 (`lib/claude_cli.py`); a configured `claudeBin` is never replaced. `agyBin` names the Antigravity CLI the same way
 (empty = PATH); it is looked up the first time an agy run needs it, so a machine without agy fails only agy runs.
+`agyPrices` prices agy runs (see [Engines](#engines)).
 
 ### Engines
 
@@ -541,8 +542,17 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
 - **Limits:** agy has no turn or cost cap. The turn cap becomes `--print-timeout` (one minute per turn, 240 minutes
   without a cap; a stop there hands back like a turn-budget stop), and the process is killed 5 minutes after that.
   The turn cap and `maxParallelByModel` are looked up by the agent's model setting (e.g. `opus`); the budget cap doesn't
-  apply, and the run's log line says so. agy reports no cost. An `escalate` outcome on a model that maps to the same
-  agy model becomes `needs_input`.
+  apply, and the run's log line says so. An `escalate` outcome on a model that maps to the same agy model becomes
+  `needs_input`.
+- **Cost:** agy reports none, and `agy usage` has no per-run figures (the Team quota is admin-managed). With a price
+  for the run's model in config `agyPrices` (`{"gemini-4-neon-high": {"input": 1.25, "output": 10, "cacheRead":
+  0.31}}`, USD per million tokens; `cacheRead` defaults to `input`), the run's tokens from its transcript give a
+  **notional** cost: list price, not what is billed. It is the run row's `cost_usd` (`session_cost_usd` stays empty,
+  and the row's model tells it apart) and the telemetry cost, and the log line says `~$1.23 notional`. A price that
+  is not a number, or an unreadable config, leaves it unknown. The table ships empty, so runs say `cost unknown`
+  until a price is set; it is read at each run, so no restart is needed (`lib/prices.py`).
+- **Failures:** a failed run's line names the engine (`Antigravity (agy) run ended with error: …`) and leads with
+  agy's error and error id, then the agent's last reply.
 - **Sign-in:** agy reads its token file only in an SSH session, else it waits forever for a sign-in. The run gets
   `SSH_CONNECTION`, and `agy login --status` must pass before it starts (else the run fails as not ready).
   `talos check` reports agy found and signed in when an agent uses it or `agyBin` is set.

@@ -75,6 +75,11 @@ class Engine:
         """The transcript's last tool calls and messages, one short line each."""
         raise NotImplementedError
 
+    def notional_cost(self, model, stats):
+        """What a run's token `stats` would cost on `model`, for a CLI that reports no cost; None = unknown (a CLI
+        that reports its cost needs none)."""
+        return None
+
     def read_limit(self, result, now):
         """(True, reset_at) when the result is a usage or rate-limit stop, else (False, None)."""
         raise NotImplementedError

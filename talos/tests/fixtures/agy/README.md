@@ -49,6 +49,9 @@ hand and are not in a file.
 - `json-print-timeout.json`: `--print-timeout 5s` ends with `status: ERROR`, `finished_reason: print_timeout`, exit
   code 3, `AGY_ERROR` reason `print_timeout`.
 - `json-resume.json`: `--conversation <id>` resumes; the id stays the same and `num_turns` counts both turns.
+- `stream-error-after-progress.jsonl` (+ `.stderr.txt`; the `result` event of #5735's ship run on 2026-12-17, its
+  echoed `json_schema` left out): a run that fails after the agent has replied keeps that reply in `response`, with
+  the error in `error` and in `AGY_ERROR` (`NOT_FOUND`, `error_code` 404, `retryable: false`, `error_id`).
 
 ### Permissions
 

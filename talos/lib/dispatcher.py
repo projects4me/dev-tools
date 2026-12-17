@@ -10,8 +10,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import (engines, live_engines, live_limits, memory, policy, pr_handoff, pool, prometheus_warmup, record_runs,
-               runner, runtime_check, sessions, workspaces)
+from . import (engines, live_engines, live_limits, memory, policy, pr_handoff, pool, prices, prometheus_warmup,
+               record_runs, runner, runtime_check, sessions, workspaces)
 from .dependency_gate import DependencyGate
 from .registry import Action, on_engine
 from .usage_pause import UsagePauses
@@ -409,20 +409,21 @@ class Dispatcher:
         result = engine.result(result) or {}
         ended = _now()
         try:                                # a failure in the bookkeeping still closes the run row
-            outcome, summary, comment, _, reset_at, _ = policy.read_outcome(result, ended, limit=engine.read_limit)
+            outcome, summary, comment, _, reset_at, _ = policy.read_outcome(result, ended, limit=engine.read_limit,
+                                                                          who=engine.label)
             new_session = result.get("session_id") or live_id
             reported = result.get("total_cost_usd")
             previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
             cost = run_log.incremental_cost(reported, previous, bool(session_id))
             stats = engine.usage(new_session, started)
+            priced = prices.run_cost(cost, engine, model, stats)
             record_runs.save_session(self.agent.name, record, new_session, reported, _iso(ended), engine.name)
             run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
-                           cost, reported, stats, log_path.name if log_path else None)
+                           priced.usd, reported, stats, log_path.name if log_path else None)
         except Exception:
             run_log.close_unfinished(self.agent.name, record.key, _iso(ended), "talos error")
             raise
-        cost_text = f"${cost:.2f}" if cost is not None else "cost unknown"
-        log(f"{record.key} {outcome}: {summary} ({cost_text}, {stats['turns']} turns, "
+        log(f"{record.key} {outcome}: {summary} ({priced.text}, {stats['turns']} turns, "
             f"log {log_path.name if log_path else 'none'})", self.agent.name)
         if outcome == policy.LIMITED:
             self._pause_for_limit(record.key, reset_at, engine, pick)
@@ -608,10 +609,12 @@ class Dispatcher:
         previous = state.get("session_cost_usd") if session_id and state.get("session_id") == session_id else 0
         cost = run_log.incremental_cost(reported, previous, bool(session_id))
         stats = engine.usage(new_session, started)
+        priced = prices.run_cost(cost, engine, model, stats)
         sessions.update(self.agent.name, number, running=False, last_ended_at=_iso(ended),
                         session_id=new_session, session_cost_usd=reported)
         outcome, summary, comment, handoff, reset_at, reason = policy.read_outcome(result, ended,
-                                                                                    limit=engine.read_limit)
+                                                                                    limit=engine.read_limit,
+                                                                                    who=engine.label)
         if workspace_error and reason == "run_error":      # the run failed because no workspace was ready
             reason = "talos_error"
         if step:
@@ -620,9 +623,8 @@ class Dispatcher:
             self._pauses.of(engine.name).succeeded()
         log_name = log_path.name if log_path else "none"
         run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
-                       cost, reported, stats, log_path.name if log_path else None)
-        cost_text = f"${cost:.2f}" if cost is not None else "cost unknown"
-        log(f"#{number} {outcome}: {summary} ({cost_text}, {stats['turns']} turns, "
+                       priced.usd, reported, stats, log_path.name if log_path else None)
+        log(f"#{number} {outcome}: {summary} ({priced.text}, {stats['turns']} turns, "
             f"peak context {stats['peak_context_tokens'] // 1000}K, log {log_name})", self.agent.name)
         changed, diff_log = self._runtime_changes(number, guard, runtime_before, log_path)
         if changed:

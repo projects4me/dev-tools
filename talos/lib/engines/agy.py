@@ -10,7 +10,8 @@ What agy does differently from `claude -p` (recorded in tests/fixtures/agy/READM
   `agy login --status` is checked before each run;
 - permissions are --settings rules (command(<prefix>), mcp(<server>/<tool>)) translated from allowedTools and
   deniedTools; a tool agy denied ends the run SUCCESS with `denied_actions`, which is a blocked outcome here;
-- the result has no cost, `status` instead of is_error, and a machine-readable `AGY_ERROR:` line on stderr.
+- the result has no cost (its tokens are priced from config `agyPrices` instead, prices.py), `status` instead of
+  is_error, and a machine-readable `AGY_ERROR:` line on stderr.
 The workspace files agy reads (.agents/: MCP servers, hooks, skills) are prepared elsewhere (adt-5831).
 """
 
@@ -25,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import agy_permissions
+from .. import prices
 from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
 from ..runner import Launch
 from .agy_events import AgyEvents
@@ -42,6 +44,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 NO_RULE = {"Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TodoWrite", "Task"}   # no agy permission needed
 LIMIT_STATUSES = {"RESOURCE_EXHAUSTED"}
 LIMIT_REASON = re.compile(r"quota|rate.?limit|resource.?exhausted|usage.?limit", re.I)
+PRICES_KEY = "agyPrices"         # config: model -> USD per million input, output and cacheRead tokens
 DENIED_NOTICE = "auto-denied"       # agy's stderr hint when it denied a tool it could not ask about
 
 
@@ -206,7 +209,7 @@ def normalise(raw):
     error = raw.get("agy_error") or {}
     out = {"session_id": raw.get("conversation_id") or None, "total_cost_usd": None,
            "num_turns": raw.get("num_turns"), "usage": raw.get("usage"),
-           "result": raw.get("response") or raw.get("error") or error.get("short_error") or "",
+           "result": raw.get("response") if raw.get("status") == "SUCCESS" else failure_text(raw, error),
            "agy_status": raw.get("status"), "finished_reason": raw.get("finished_reason"), "agy_error": error or None}
     if raw.get("status") != "SUCCESS":
         if raw.get("finished_reason") == "print_timeout" or error.get("reason") == "print_timeout":
@@ -226,6 +229,18 @@ def normalise(raw):
                        f"<code>talos/lib/agy_permissions.py</code>; <code>talos permissions</code> lists what runs "
                        f"use) and assign the issue back.</p>"}}
     return {**out, "is_error": False, "subtype": "success", "structured_output": raw.get("structured_output")}
+
+
+def failure_text(raw, error):
+    """What a failed run's result says: agy's error first (with its error id), then the agent's last reply, which on
+    its own reads like progress (#5735 ended on a 404 after "Waiting for the tests to finish")."""
+    text = str(raw.get("error") or error.get("short_error") or "")
+    if error.get("error_id"):
+        text += f" (error id {error['error_id']})"
+    reply = (raw.get("response") or "").strip()
+    if reply:
+        text = f"{text}\nLast reply: {reply}" if text else reply
+    return text
 
 
 def transcript(session_id):
@@ -399,3 +414,6 @@ class AntigravityEngine(Engine):
 
     def read_limit(self, result, now):
         return read_limit(result, now)
+
+    def notional_cost(self, model, stats):
+        return prices.notional_cost(prices.table(PRICES_KEY), model, stats)

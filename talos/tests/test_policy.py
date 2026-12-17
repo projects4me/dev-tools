@@ -111,6 +111,13 @@ class ReadOutcomeTest(unittest.TestCase):
     def test_error_result_is_failure(self):
         self.assertEqual(policy.read_outcome({"is_error": True, "subtype": "error_during_execution"})[0], "failed")
 
+    def test_a_failure_names_the_engine_that_ran(self):
+        failed = {"is_error": True, "subtype": "error", "result": "boom"}
+        self.assertEqual(policy.read_outcome(failed)[1], "Claude run ended with error: boom")
+        self.assertEqual(policy.read_outcome(failed, who="Antigravity (agy)")[1],
+                         "Antigravity (agy) run ended with error: boom")
+        self.assertEqual(policy.read_outcome(None, who="Antigravity (agy)")[1], "no result from Antigravity (agy)")
+
     def test_missing_structured_output_is_failure(self):
         self.assertEqual(policy.read_outcome({"subtype": "success", "result": "hi"})[0], "failed")
 

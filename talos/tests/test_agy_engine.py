@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib import agy_permissions, db, dispatcher as dispatcher_mod, engines, policy, registry, runner  # noqa: E402
+from lib import prices  # noqa: E402
 from lib.config import OUTCOME_SCHEMA, WORKSPACE, TalosError  # noqa: E402
 from lib.engines import agy  # noqa: E402
 from test_agy_fixtures import FIXTURES, text  # noqa: E402
@@ -32,7 +33,7 @@ def output(name):
 def outcome_of(name, returncode=0):
     stdout, stderr = output(name)
     result = agy.normalise(agy.read_output(stdout, stderr, returncode))
-    return result, policy.read_outcome(result, NOW, limit=agy.read_limit)
+    return result, policy.read_outcome(result, NOW, limit=agy.read_limit, who=agy.AntigravityEngine.label)
 
 
 class CommandTest(unittest.TestCase):
@@ -206,6 +207,16 @@ class ResultTest(unittest.TestCase):
         self.assertEqual((read[0], read[5]), ("failed", "run_error"))
         self.assertIn("no-such-model", read[1])
 
+    def test_an_error_after_progress_reports_the_error_not_the_progress(self):
+        # adt-5843: #5735's ship run ended on a 404 after the agent had written progress notes
+        result, read = outcome_of("stream-error-after-progress.jsonl", returncode=1)
+        self.assertEqual(read[0], "failed")
+        self.assertTrue(read[1].startswith("Antigravity (agy) run ended with error: NOT_FOUND (code 404): Requested "
+                                           "entity was not found. (error id 7471be4e-24cf-461d-b2e6-69cad439c464-79)"),
+                        read[1])
+        self.assertIn("Last reply: Running `design-reviewer`", read[1])
+        self.assertNotIn("Claude", read[1])
+
     def test_a_print_timeout_stops_at_the_time_budget(self):
         result, read = outcome_of("json-print-timeout.json", returncode=3)
         self.assertEqual(result["subtype"], "error_time_budget")
@@ -275,6 +286,18 @@ class TranscriptTest(unittest.TestCase):
                                                      "22:21:24 says: done"])
         with mock.patch.object(runner, "transcript", lambda sid: None):
             self.assertEqual(engines.live_transcript("nope"), (None, None))
+
+
+class EngineNotionalCostTest(unittest.TestCase):
+    STATS = {"input_tokens": 2_000_000, "cache_read_tokens": 4_000_000, "output_tokens": 500_000}
+    PRICES = {"gemini-4-neon-high": {"input": 1.25, "output": 10, "cacheRead": 0.25}}
+
+    def test_the_engine_prices_its_tokens_from_config_agy_prices(self):
+        with mock.patch.object(prices, "settings", lambda: {"agyPrices": self.PRICES}):
+            self.assertAlmostEqual(engines.get("agy").notional_cost("gemini-4-neon-high", self.STATS), 8.5)
+        with mock.patch.object(prices, "settings", lambda: {}):
+            self.assertIsNone(engines.get("agy").notional_cost("gemini-4-neon-high", self.STATS))
+        self.assertIsNone(engines.get("claude").notional_cost("claude-sonnet-5-5", self.STATS))
 
 
 class LocateTest(unittest.TestCase):

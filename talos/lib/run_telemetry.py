@@ -8,7 +8,7 @@ nothing is sent and Talos runs as before. The endpoint is resolved once per Talo
   p4m_agent_runs_total            counter    runs, per agent, model and outcome
   p4m_agent_run_duration_seconds  histogram  run duration
   p4m_agent_run_tokens_total      counter    tokens, one series per gen_ai.token.type (input, output)
-  p4m_agent_run_cost_usd_total    counter    cost in USD, when Claude reported it
+  p4m_agent_run_cost_usd_total    counter    cost in USD: Claude's own, agy's notional one (config agyPrices)
 
 Attributes: gen_ai.agent.name, gen_ai.request.model, gen_ai.provider.name and outcome. The GenAI keys are the ones
 Ares pins (ares app/telemetry/genai.py, semantic conventions 1.37.0); change both together. Resource: service.name

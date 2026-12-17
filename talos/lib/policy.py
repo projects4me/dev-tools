@@ -181,11 +181,12 @@ def read_pr(result):
     return pr if pr > 0 else None
 
 
-def read_outcome(result, now=None, limit=None):
+def read_outcome(result, now=None, limit=None, who="Claude"):
     """(outcome, summary, comment, handoff, reset_at, reason) from a `claude -p --output-format json` result dict.
 
     A usage or rate-limit stop is the outcome LIMITED, with the time it resets (or None); `limit` is the run's
-    engine's read_limit (engines/), default Claude's (read_limit below).
+    engine's read_limit (engines/), default Claude's (read_limit below); `who` is the engine's label, for Talos' own
+    failure lines.
 
     reason is the handback reason code for a stop that is not Claude's own outcome (turn_budget, cost_budget,
     talos_error, run_error), or the one a blocked run gave (WORKER_REASONS), else None; Claude's own needs_input
@@ -195,9 +196,9 @@ def read_outcome(result, now=None, limit=None):
     """
     limited, reset_at = (limit or read_limit)(result, now or datetime.now().astimezone())
     if limited:
-        return LIMITED, "Claude usage or rate limit reached", "", "", reset_at, None
+        return LIMITED, f"{who} usage or rate limit reached", "", "", reset_at, None
     if not isinstance(result, dict):
-        return "failed", "no result from Claude", "", "", None, "run_error"
+        return "failed", f"no result from {who}", "", "", None, "run_error"
     if result.get("subtype") in ("error_max_turns", "error_max_budget_usd", "error_time_budget"):
         turns = result.get("subtype") != "error_max_budget_usd"
         if result.get("subtype") == "error_time_budget":       # agy's --print-timeout, its stand-in for a turn cap
@@ -214,11 +215,11 @@ def read_outcome(result, now=None, limit=None):
                 "turn_budget" if turns else "cost_budget")
     if result.get("is_error") or result.get("subtype") not in (None, "success"):
         detail = result.get("result") or result.get("subtype") or "unknown error"
-        return ("failed", f"Claude run ended with {result.get('subtype')}: {str(detail)[:1500]}", "", "", None,
+        return ("failed", f"{who} run ended with {result.get('subtype')}: {str(detail)[:1500]}", "", "", None,
                 "talos_error" if result.get("subtype") == "talos error" else "run_error")
     out = result.get("structured_output")
     if not isinstance(out, dict) or out.get("outcome") not in OUTCOMES:
-        return "failed", "Claude finished without a valid outcome", str(result.get("result") or "")[:1500], "", None, "run_error"
+        return "failed", f"{who} finished without a valid outcome", str(result.get("result") or "")[:1500], "", None, "run_error"
     reason = out.get("reason") if out["outcome"] == "blocked" and out.get("reason") in WORKER_REASONS else None
     return (out["outcome"], str(out.get("summary") or ""), str(out.get("comment") or ""),
             str(out.get("handoff") or ""), None, reason)
