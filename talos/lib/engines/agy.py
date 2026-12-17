@@ -14,15 +14,18 @@ What agy does differently from `claude -p` (recorded in tests/fixtures/agy/READM
 The workspace files agy reads (.agents/: MCP servers, hooks, skills) are prepared elsewhere (adt-5831).
 """
 
+import html
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from ..config import OUTCOME_SCHEMA, TalosError
+from .. import agy_permissions
+from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
 from ..runner import Launch
 from .agy_events import AgyEvents
 from .base import Engine
@@ -87,6 +90,10 @@ def permission_args(agent):
                                                                               "bypassPermissions"):
         cmd += ["--mode", "accept-edits"]
     allow, _ = permission_rules(agent.allowed_tools)
+    own = [r[len("command("):-1] for r in allow if r.startswith("command(")]
+    profile = agy_permissions.rules(WORKSPACE, tempfile.gettempdir(), own, coding=agent.kind == "issues",
+                                    extra=agent.allow_commands)
+    allow += [r for r in profile if r not in allow]
     deny, _ = permission_rules(agent.denied_tools)
     permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
     if permissions:
@@ -188,7 +195,7 @@ def read_output(stdout, stderr, returncode):
             return None
         found = {"conversation_id": "", "status": "ERROR", "error": (stderr or stdout or "")[-1500:]}
     return {**found, "exit_code": returncode, "agy_error": agy_error(stderr),
-            "denied_notice": DENIED_NOTICE in (stderr or "")}
+            "denied_notice": DENIED_NOTICE in (stderr or ""), "denied_steps": agy_permissions.denied_steps(stdout)}
 
 
 def normalise(raw):
@@ -208,11 +215,16 @@ def normalise(raw):
     denied = raw.get("denied_actions") or []
     if (denied or raw.get("denied_notice")) and not raw.get("structured_output"):
         names = ", ".join(sorted({str(d.get("display_name") or d.get("action") or "?") for d in denied})) or "a tool"
+        steps = raw.get("denied_steps") or []
+        what = "; ".join(steps) if steps else names
+        listed = "".join(f"<li><code>{html.escape(s)}</code></li>" for s in steps)
         return {**out, "is_error": False, "subtype": "success", "denied_actions": denied, "structured_output": {
-            "outcome": "blocked", "summary": f"agy denied {names}: no permission rule allows it",
-            "comment": f"<p>agy denied {names} because no permission rule allows it, so the run stopped without "
-                       f"finishing. Add the tool to the agent's allowedTools (Talos turns them into agy rules) or "
-                       f"assign the issue back to try again.</p>"}}
+            "outcome": "blocked", "summary": f"agy denied {what}: no permission rule allows it",
+            "comment": f"<p>agy denied {html.escape(names)} because no permission rule allows it, so the run stopped "
+                       f"without finishing.</p>{f'<ul>{listed}</ul>' if listed else ''}<p>Add the program to "
+                       f"<code>engines.agy.allowCommands</code> in the agent's settings (or to the profile in "
+                       f"<code>talos/lib/agy_permissions.py</code>; <code>talos permissions</code> lists what runs "
+                       f"use) and assign the issue back.</p>"}}
     return {**out, "is_error": False, "subtype": "success", "structured_output": raw.get("structured_output")}
 
 

@@ -124,6 +124,7 @@ class Agent:
     engine: str = engines.DEFAULT       # the coding-agent CLI its runs use (engines/: "claude")
     fallback_engine: str = ""           # the engine runs go to while `engine` is paused on a usage limit ("" = none)
     engine_settings: dict = field(default_factory=dict)   # engine -> Agent fields its runs use (agent.json `engines`)
+    allow_commands: tuple = ()          # programs an agy run may also start (engines.agy.allowCommands)
     dispatch: str = "status"            # "status": works issues assigned to it by their status (actions);
                                         # "workflow": runs the Run agent steps Gaia's workflows send it (workflow_steps.py)
     extra: dict = field(default_factory=dict)
@@ -383,7 +384,7 @@ def parse_engines(path, raw, kind, runner=None):
 
 
 def _engine_fields(where, block):
-    """The Agent fields one `engines.<name>` block sets (model, shipPrompt, limitsByModel)."""
+    """The Agent fields one `engines.<name>` block sets (model, shipPrompt, limitsByModel, allowCommands)."""
     fields = {}
     model = block.get("model")
     if model is not None:
@@ -410,6 +411,11 @@ def _engine_fields(where, block):
             raise TalosError(f"{where}.limitsByModel must map model names to {{\"maxTurns\", \"maxBudgetUsd\"}} "
                              f"numbers")
         fields["limits_by_model"] = {str(k): dict(v) for k, v in limits.items()}
+    commands = block.get("allowCommands")
+    if commands is not None:
+        if not isinstance(commands, list) or not all(isinstance(c, str) and c.strip() for c in commands):
+            raise TalosError(f"{where}.allowCommands must be a list of program names (e.g. [\"make\"])")
+        fields["allow_commands"] = tuple(c.strip() for c in commands)
     return fields
 
 

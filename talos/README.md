@@ -18,6 +18,7 @@ Agents come in two kinds (`kind` in agent.json): **issues** (the default; Odysse
 ```bash
 dev-tools/talos/talos check                    # Claude CLI (and agy when used), node + socket.io-client, Hermes, agent sign-in
 dev-tools/talos/talos agents                   # the registry, with Gaia user and project ids resolved
+dev-tools/talos/talos permissions [--json]     # programs Talos' Claude runs used, marked by whether agy's profile allows them
 dev-tools/talos/talos enroll                   # register Talos in Gaia as a runtime service client (once per machine)
 dev-tools/talos/talos run [--dry-run]          # listen until Ctrl+C (Windows: talos.cmd)
 dev-tools/talos/talos dispatch odysseus 3714 [--dry-run] [--engine agy]   # work one issue now, as if just assigned
@@ -465,7 +466,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
 | `engine` | **live** (issues agents): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues and ideas agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
 | `fallbackEngine` | **live**: the engine runs go to while `engine` is paused on a usage limit (empty = none: the queue waits) |
-| `engines` | **live**: engine → `{model, limitsByModel}` used in place of `model` and `limitsByModel` for runs on that engine, e.g. `{"agy": {"model": {"default": "gemini-4-neon-high"}}}` |
+| `engines` | **live**: engine → `{model, limitsByModel}` used in place of `model` and `limitsByModel` for runs on that engine, e.g. `{"agy": {"model": {"default": "gemini-4-neon-high"}}}`; `agy` also takes `allowCommands`, programs added to its permission profile (see [The agy engine](#the-agy-engine-google-antigravity)) |
 
 **Live settings.** The settings marked **live** take effect while `talos run` is running (see
 [Parallel runs](#parallel-runs)); every other one is read at startup, and a change to it is logged once as
@@ -547,9 +548,18 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `talos check` reports agy found and signed in when an agent uses it or `agyBin` is set.
 - **Permissions:** `allowedTools`/`deniedTools` become `--settings` rules: `Bash(<prefix>:*)` → `command(<prefix>)`,
   `mcp__<server>[__<tool>]` → `mcp(<server>/<tool or *>)`, `WebFetch` → `read_url`; Edit/Write (or permission mode
-  `auto`/`acceptEdits`) → `--mode accept-edits`; reads need no rule. A `deniedTools` entry with no agy rule (e.g.
-  `Edit`, `WebSearch`) fails the run as not ready, because agy would allow it. A tool agy denied (`denied_actions`, or
-  its stderr notice) makes the run `blocked` unless it still ended with a structured outcome.
+  `auto`/`acceptEdits`) → `--mode accept-edits`, which lets writes through anywhere. A `deniedTools` entry with no agy
+  rule (e.g. `Edit`, `WebSearch`) fails the run as not ready, because agy would allow it.
+  On a Team account agy runs a command only if a named rule matches each program in it (no wildcard works), and a
+  run's rules replace the global settings.json ones, so Talos adds a profile (`lib/agy_permissions.py`, built from
+  what 1,133 Claude runs used, adt-5842). Every agent gets reads of the workspace and the temp folder (the run
+  folder's `.claude` and `dev-tools` links point there) and its own project-tool rules under every path a run uses
+  (`../dev-tools/ai/ai`, `ai/ai`, the absolute path). Issues agents also get the ordinary programs (read and search
+  tools, files, `rm`, python/node/npm/php, `curl`, `ps`/`kill`), git except push, read-only docker and the project
+  tools; `docker run/exec/rm`, `gh` and `pip` stay denied. `engines.agy.allowCommands` (a list of programs, in
+  agent.json or agent.local.json) adds to it. `talos permissions` re-runs the inventory against the profile.
+  A tool agy denied (`denied_actions`, or its stderr notice) makes the run `blocked` unless it still ended with a
+  structured outcome; the hand-back names the denied command or file.
 - **Limits of the account:** a quota or rate-limit error (`AGY_ERROR` status `RESOURCE_EXHAUSTED` or a quota/rate
   reason) pauses agy runs like a Claude usage limit pauses Claude runs (see [Engines](#engines)); agy gives no reset time for a business account, so it backs off.
 - Not yet: the workspace's `.agents/` files (MCP servers, the runtime guard hook, skills) and a per-run `HOME`
@@ -1084,6 +1094,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/runner.py` | builds and runs the `claude -p` command, keeps its output; the `Runner` interface and `LocalRunner` |
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
+| `lib/agy_permissions.py` | agy's permission profile (programs, git, docker, project-tool path forms, reads) and the denied command or file of a blocked run; `lib/permission_inventory.py` reads the Claude transcripts behind it (`talos permissions`) |
 | `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules); `lib/agy_hook.py` is the guard as an agy hook |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
