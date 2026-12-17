@@ -299,7 +299,7 @@ class AntigravityEngine(Engine):
     name = "agy"
     label = "Antigravity (agy)"
     config_key = "agyBin"
-    kinds = ("issues",)
+    kinds = ("issues", "ideas")        # events stay on Claude
     local_only = True
     names_sessions = True
 
