@@ -24,6 +24,7 @@ from pathlib import Path
 
 from ..config import OUTCOME_SCHEMA, TalosError
 from ..runner import Launch
+from .agy_events import AgyEvents
 from .base import Engine
 
 DEFAULT_MODEL = "gemini-4-neon-high"        # agy's own default
@@ -77,6 +78,20 @@ def permission_rules(tools):
         else:
             skipped.append(tool)
     return rules, skipped
+
+
+def permission_args(agent):
+    """The --mode and --settings flags for the agent's tool policy."""
+    cmd = []
+    if EDIT_TOOLS & set(agent.allowed_tools or []) or agent.permission_mode in ("acceptEdits", "auto",
+                                                                              "bypassPermissions"):
+        cmd += ["--mode", "accept-edits"]
+    allow, _ = permission_rules(agent.allowed_tools)
+    deny, _ = permission_rules(agent.denied_tools)
+    permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
+    if permissions:
+        cmd += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
+    return cmd
 
 
 def unsupported_denials(tools):
@@ -311,14 +326,7 @@ class AntigravityEngine(Engine):
         cmd = [os.fspath(binary), "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
                "--json-schema", str(OUTCOME_SCHEMA), "--model", model_slug(model),
                "--print-timeout", f"{print_timeout_minutes(limits)}m"]
-        if EDIT_TOOLS & set(agent.allowed_tools or []) or agent.permission_mode in ("acceptEdits", "auto",
-                                                                                   "bypassPermissions"):
-            cmd += ["--mode", "accept-edits"]
-        allow, _ = permission_rules(agent.allowed_tools)
-        deny, _ = permission_rules(agent.denied_tools)
-        permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
-        if permissions:
-            cmd += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
+        cmd += permission_args(agent)
         if session_id:
             cmd += ["--conversation", session_id]
         return cmd
@@ -345,11 +353,25 @@ class AntigravityEngine(Engine):
             raise TalosError(problem)
         return f"{binary}, signed in"
 
-    def stream_command(self, binary, agent, model, system_prompt, **options):
-        raise TalosError("the agy engine runs issue and record runs only")
+    def stream_command(self, binary, agent, model, system_prompt, session_id=None, bare=False, **_claude_only):
+        """The streamed (ideas agent) argv: no outcome schema, and no tool rule at all for a bare run (agy denies
+        what no rule allows). The role prompt leads the first message (stream_stdin), so system_prompt, and the
+        Claude-only mcp and new_session_id, are not used here. A denial agy can't enforce is refused."""
+        if not bare and unsupported_denials(agent.denied_tools):
+            raise TalosError(unsupported_denials(agent.denied_tools))
+        cmd = [os.fspath(binary), "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--model", model_slug(model), "--print-timeout", f"{NO_CAP_MINUTES}m"]
+        if not bare:
+            cmd += permission_args(agent)
+        if session_id:
+            cmd += ["--conversation", session_id]
+        return cmd
 
-    def stream_events(self, raw):
-        raise TalosError("the agy engine runs issue and record runs only")
+    def stream_stdin(self, prompt, system_prompt, resuming):
+        return stdin_message(prompt if resuming else f"{system_prompt}\n\n---\n\n{prompt}")
+
+    def stream_parser(self):
+        return AgyEvents().events
 
     def result(self, raw):
         return normalise(raw)
