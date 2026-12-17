@@ -10,6 +10,7 @@ from .base import Engine
 
 class ClaudeEngine(Engine):
     name = "claude"
+    config_key = "claudeBin"
 
     def locate(self, configured=None):
         return ClaudeCli(configured)
@@ -28,6 +29,12 @@ class ClaudeEngine(Engine):
 
     def usage(self, session_id, since):
         return runner.usage_since(runner.transcript(session_id), since)
+
+    def transcript(self, session_id):
+        return runner.transcript(session_id)
+
+    def recent_steps(self, path, count=10):
+        return runner.recent_steps(path, count)
 
     def read_limit(self, result, now):
         return policy.read_limit(result, now)

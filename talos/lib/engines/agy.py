@@ -1,0 +1,366 @@
+"""Google Antigravity (`agy -p`, a Gemini Team subscription) as an Engine, for issue and record runs on this machine.
+
+What agy does differently from `claude -p` (recorded in tests/fixtures/agy/README.md, adt-5828):
+- the prompt goes on stdin as one stream-json message (`-p=`: a bare `-p` would take the next flag as the prompt), and
+  agy has no --append-system-prompt, so the role prompt leads a new conversation's prompt;
+- a new conversation can't be given an id: it comes in the stream's `init` event (Launch.on_line);
+- no turn or cost cap: the agent's turn cap becomes a --print-timeout, and the process runs under a hard timeout too,
+  because agy waits forever for a sign-in it can't get;
+- agy signs in from its token file only when it sees an SSH session, so the run gets SSH_CONNECTION and
+  `agy login --status` is checked before each run;
+- permissions are --settings rules (command(<prefix>), mcp(<server>/<tool>)) translated from allowedTools and
+  deniedTools; a tool agy denied ends the run SUCCESS with `denied_actions`, which is a blocked outcome here;
+- the result has no cost, `status` instead of is_error, and a machine-readable `AGY_ERROR:` line on stderr.
+The workspace files agy reads (.agents/: MCP servers, hooks, skills) are prepared elsewhere (adt-5831).
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+from ..config import OUTCOME_SCHEMA, TalosError
+from ..runner import Launch
+from .base import Engine
+
+DEFAULT_MODEL = "gemini-4-neon-high"        # agy's own default
+SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 22"     # any value: agy then reads its token file (no keyring on this host)
+MINUTES_PER_TURN = 1        # the agent's turn cap, as agy's --print-timeout
+NO_CAP_MINUTES = 240        # --print-timeout when the agent has no turn cap
+GRACE_SECONDS = 300         # the hard timeout's margin over --print-timeout, for agy to return its partial result
+LOGIN_TIMEOUT_SECONDS = 30
+BRAIN = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+TRANSCRIPTS = ("transcript_full.jsonl", "transcript.jsonl")
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+NO_RULE = {"Read", "Grep", "Glob", "Agent", "Skill", "ToolSearch", "TodoWrite", "Task"}   # no agy permission needed
+LIMIT_STATUSES = {"RESOURCE_EXHAUSTED"}
+LIMIT_REASON = re.compile(r"quota|rate.?limit|resource.?exhausted|usage.?limit", re.I)
+DENIED_NOTICE = "auto-denied"       # agy's stderr hint when it denied a tool it could not ask about
+
+
+def agy_bin(configured=None):
+    """The agy CLI: config value, then PATH."""
+    if configured:
+        if not Path(configured).exists():
+            raise TalosError(f"agyBin '{configured}' does not exist")
+        return configured
+    found = shutil.which("agy")
+    if not found:
+        raise TalosError("Antigravity CLI (agy) not found: set agyBin in dev-tools/talos/config.json")
+    return found
+
+
+def permission_rules(tools):
+    """(agy rules, tools with no translation) for Claude tool rules such as Bash(git diff:*), mcp__gaia, WebFetch.
+    Tools agy needs no rule for (reads, and edits under --mode accept-edits) give none."""
+    rules, skipped = [], []
+    for tool in tools or []:
+        tool = str(tool).strip()
+        bash = re.fullmatch(r"Bash\((.+?)(?::\*|\s\*|\*)?\)", tool)
+        if bash:
+            rules.append(f"command({bash.group(1).strip()})")
+        elif tool == "Bash":
+            rules.append("command(*)")
+        elif tool.startswith("mcp__"):
+            parts = tool.split("__")
+            server, name = parts[1], "__".join(parts[2:]) or "*"
+            rules.append(f"mcp({server}/{name})")
+        elif tool == "WebFetch":
+            rules.append("read_url(*)")
+        elif tool.startswith("WebFetch(domain:"):
+            rules.append(f"read_url({tool[len('WebFetch(domain:'):-1]})")
+        elif tool in NO_RULE or tool in EDIT_TOOLS:
+            continue
+        else:
+            skipped.append(tool)
+    return rules, skipped
+
+
+def unsupported_denials(tools):
+    """Why agy can't run with these deniedTools (some have no agy rule, so agy would allow them), else None."""
+    _, skipped = permission_rules(tools)
+    lost = skipped + [str(t).strip() for t in tools or [] if str(t).strip() in NO_RULE | EDIT_TOOLS]
+    if not lost:
+        return None
+    return f"agy has no permission rule for deniedTools {', '.join(lost)}, so it would allow them; " \
+           f"remove them from the agent's deniedTools or run it on Claude"
+
+
+def model_slug(name):
+    """An agy model slug: an agent's gemini-* setting as it is, a Claude model name (a run switched to agy) the
+    default."""
+    return name if owns_model(name) else DEFAULT_MODEL
+
+
+def owns_model(name):
+    return str(name or "").startswith("gemini")
+
+
+def print_timeout_minutes(limits):
+    return limits.max_turns * MINUTES_PER_TURN if limits and limits.max_turns else NO_CAP_MINUTES
+
+
+def run_env():
+    return {"SSH_CONNECTION": SSH_CONNECTION}
+
+
+def login_problem(binary, env):
+    """None when `agy login --status` says agy is signed in with `env`, else why it can't run."""
+    try:
+        r = subprocess.run([os.fspath(binary), "login", "--status"], env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=LOGIN_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return f"agy login --status did not answer within {LOGIN_TIMEOUT_SECONDS}s"
+    except OSError as e:
+        return f"agy could not be started: {e}"
+    if r.returncode != 0:
+        said = " ".join((r.stderr or r.stdout or "").split())[:300]
+        return f"agy is not signed in (agy login --status exit {r.returncode}{': ' + said if said else ''}); " \
+               f"run `agy login` as the user Talos runs as"
+    return None
+
+
+def stdin_message(text):
+    """The one stream-json user message agy -p= --input-format stream-json reads."""
+    return json.dumps({"event": "user", "message": {"content": text}}) + "\n"
+
+
+def session_from_line(line):
+    """The conversation id an `init` stream event announces, else None."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(event, dict) and event.get("event") == "init":
+        return event.get("conversation_id") or None
+    return None
+
+
+def agy_error(stderr):
+    """The `AGY_ERROR: {...}` line on stderr, parsed, or None."""
+    for line in reversed((stderr or "").splitlines()):
+        if line.startswith("AGY_ERROR:"):
+            try:
+                value = json.loads(line[len("AGY_ERROR:"):])
+            except ValueError:
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
+def read_output(stdout, stderr, returncode):
+    """agy's raw result: the stream's `result` event (or a --output-format json object), with the stderr AGY_ERROR
+    and whether stderr said a tool was auto-denied. A failed process with no result is an ERROR result."""
+    found = None
+    for line in reversed((stdout or "").strip().splitlines()):
+        try:
+            candidate = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(candidate, dict):
+            continue
+        if candidate.get("event") == "result" and isinstance(candidate.get("result"), dict):
+            found = candidate["result"]
+            break
+        if "status" in candidate and "conversation_id" in candidate:
+            found = candidate
+            break
+    if found is None:
+        if returncode == 0:
+            return None
+        found = {"conversation_id": "", "status": "ERROR", "error": (stderr or stdout or "")[-1500:]}
+    return {**found, "exit_code": returncode, "agy_error": agy_error(stderr),
+            "denied_notice": DENIED_NOTICE in (stderr or "")}
+
+
+def normalise(raw):
+    """agy's raw result as the `claude -p` result dict policy.read_outcome reads. Talos' own error results (no
+    `status`) pass as they are."""
+    if raw is None or "status" not in raw:
+        return raw
+    error = raw.get("agy_error") or {}
+    out = {"session_id": raw.get("conversation_id") or None, "total_cost_usd": None,
+           "num_turns": raw.get("num_turns"), "usage": raw.get("usage"),
+           "result": raw.get("response") or raw.get("error") or error.get("short_error") or "",
+           "agy_status": raw.get("status"), "finished_reason": raw.get("finished_reason"), "agy_error": error or None}
+    if raw.get("status") != "SUCCESS":
+        if raw.get("finished_reason") == "print_timeout" or error.get("reason") == "print_timeout":
+            return {**out, "is_error": True, "subtype": "error_time_budget"}
+        return {**out, "is_error": True, "subtype": raw.get("finished_reason") or "error"}
+    denied = raw.get("denied_actions") or []
+    if (denied or raw.get("denied_notice")) and not raw.get("structured_output"):
+        names = ", ".join(sorted({str(d.get("display_name") or d.get("action") or "?") for d in denied})) or "a tool"
+        return {**out, "is_error": False, "subtype": "success", "denied_actions": denied, "structured_output": {
+            "outcome": "blocked", "summary": f"agy denied {names}: no permission rule allows it",
+            "comment": f"<p>agy denied {names} because no permission rule allows it, so the run stopped without "
+                       f"finishing. Add the tool to the agent's allowedTools (Talos turns them into agy rules) or "
+                       f"assign the issue back to try again.</p>"}}
+    return {**out, "is_error": False, "subtype": "success", "structured_output": raw.get("structured_output")}
+
+
+def transcript(session_id):
+    """The conversation's transcript under ~/.gemini/antigravity-cli/brain, or None."""
+    if not session_id:
+        return None
+    logs = BRAIN / session_id / ".system_generated" / "logs"
+    for name in TRANSCRIPTS:
+        if (logs / name).is_file():
+            return logs / name
+    return None
+
+
+def _rows(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
+def _when(row):
+    try:
+        return datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def usage_since(path, since):
+    """Token stats (runner.usage_since's keys) of the PLANNER_RESPONSE rows at or after `since`. agy reports no cache
+    writes."""
+    stats = {"turns": 0, "input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+             "output_tokens": 0, "peak_context_tokens": 0}
+    if not path:
+        return stats
+    for row in _rows(path):
+        when = _when(row)
+        if row.get("type") != "PLANNER_RESPONSE" or when is None or when < since:
+            continue
+        fresh, read = row.get("input_tokens", 0) or 0, row.get("cache_read_tokens", 0) or 0
+        stats["turns"] += 1
+        stats["input_tokens"] += fresh
+        stats["cache_read_tokens"] += read
+        stats["output_tokens"] += row.get("output_tokens", 0) or 0
+        stats["peak_context_tokens"] = max(stats["peak_context_tokens"], fresh + read)
+    return stats
+
+
+def recent_steps(path, count=10):
+    """The last tool calls and replies in an agy transcript, one short line each."""
+    steps = []
+    for row in _rows(path):
+        if row.get("type") != "PLANNER_RESPONSE":
+            continue
+        when = str(row.get("created_at") or "")[11:19]
+        for call in row.get("tool_calls") or []:
+            args = call.get("args") or {}
+            what = (args.get("CommandLine") or args.get("AbsolutePath") or args.get("TargetFile")
+                    or args.get("Query") or args.get("toolSummary") or "")
+            steps.append(f"{when} {call.get('name')}: {' '.join(str(what).split())[:110]}")
+        if str(row.get("content") or "").strip():
+            steps.append(f"{when} says: {' '.join(str(row['content']).split())[:110]}")
+    return steps[-count:]
+
+
+def read_limit(result, now):
+    """(True, None) when agy stopped on its quota or a rate limit (AGY_ERROR status or reason); agy gives no reset
+    time for a business account (its usage buckets are empty), so the caller backs off."""
+    if not isinstance(result, dict) or not result.get("is_error"):
+        return False, None
+    error = result.get("agy_error") or {}
+    if error.get("status") in LIMIT_STATUSES or LIMIT_REASON.search(str(error.get("reason") or "")):
+        return True, None
+    if LIMIT_REASON.search(str(result.get("finished_reason") or "")):
+        return True, None
+    return False, None
+
+
+class AntigravityEngine(Engine):
+    name = "agy"
+    config_key = "agyBin"
+    kinds = ("issues",)
+    local_only = True
+    names_sessions = True
+
+    def locate(self, configured=None):
+        return agy_bin(configured)
+
+    def model(self, name):
+        return model_slug(name)
+
+    def owns_model(self, name):
+        return owns_model(name)
+
+    def describe_limits(self, limits):
+        text = f"{print_timeout_minutes(limits)}m print timeout"
+        if limits.max_turns:
+            text += f" in place of the {limits.max_turns}-turn cap"
+        if limits.max_budget_usd:
+            text += f"; the ${limits.max_budget_usd:g} budget cap does not apply to agy"
+        return text
+
+    def command(self, binary, agent, model, session_id=None, new_session_id=None, limits=None, **_claude_only):
+        """The `agy -p` argv. new_session_id, mcp, memory, guard and extra_settings are Claude's: agy takes its MCP
+        servers and hooks from the workspace's .agents/ files and names a new conversation itself."""
+        cmd = [os.fspath(binary), "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--json-schema", str(OUTCOME_SCHEMA), "--model", model_slug(model),
+               "--print-timeout", f"{print_timeout_minutes(limits)}m"]
+        if EDIT_TOOLS & set(agent.allowed_tools or []) or agent.permission_mode in ("acceptEdits", "auto",
+                                                                                   "bypassPermissions"):
+            cmd += ["--mode", "accept-edits"]
+        allow, _ = permission_rules(agent.allowed_tools)
+        deny, _ = permission_rules(agent.denied_tools)
+        permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
+        if permissions:
+            cmd += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
+        if session_id:
+            cmd += ["--conversation", session_id]
+        return cmd
+
+    def launch(self, binary, agent, limits, session_id=None, on_session=None):
+        lead = None if session_id else (f"Your reviewer is {agent.reviewer_name}: they assign you work, answer your "
+                                        f"questions and review and merge your PRs.\n\n{agent.role_prompt}")
+
+        def stdin(prompt):
+            return stdin_message(f"{lead}\n\n---\n\n{prompt}" if lead else prompt)
+
+        def on_line(line):
+            found = session_from_line(line)
+            if found and on_session:
+                on_session(found)
+
+        return Launch(stdin=stdin, env=run_env(), read=read_output, on_line=on_line,
+                      timeout=print_timeout_minutes(limits) * 60 + GRACE_SECONDS,
+                      preflight=lambda env: unsupported_denials(agent.denied_tools) or login_problem(binary, env))
+
+    def check(self, binary):
+        problem = login_problem(binary, {**os.environ, **run_env()})
+        if problem:
+            raise TalosError(problem)
+        return f"{binary}, signed in"
+
+    def stream_command(self, binary, agent, model, system_prompt, **options):
+        raise TalosError("the agy engine runs issue and record runs only")
+
+    def stream_events(self, raw):
+        raise TalosError("the agy engine runs issue and record runs only")
+
+    def result(self, raw):
+        return normalise(raw)
+
+    def usage(self, session_id, since):
+        return usage_since(transcript(session_id), since)
+
+    def transcript(self, session_id):
+        return transcript(session_id)
+
+    def recent_steps(self, path, count=10):
+        return recent_steps(path, count)
+
+    def read_limit(self, result, now):
+        return read_limit(result, now)
