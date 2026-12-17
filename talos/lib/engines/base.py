@@ -51,6 +51,14 @@ class Engine:
         """The progress events (ideas/stream.py) for one line of a streamed run's output, parsed as JSON."""
         raise NotImplementedError
 
+    def stream_parser(self):
+        """A fresh line parser for one streamed run (a CLI whose events need state across lines keeps it in one)."""
+        return self.stream_events
+
+    def stream_stdin(self, prompt, system_prompt, resuming):
+        """What goes on stdin of a streamed run (`resuming` = it continues a session)."""
+        return prompt
+
     def result(self, raw):
         """The run's result as the dict policy.read_outcome reads, from what the runner returned (None stays None)."""
         raise NotImplementedError

@@ -153,6 +153,7 @@ class Launcher:
         self.engine = engine or engines.get()       # the agent's engine (setup.py); default Claude
 
     def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run", bare=False):
+        stdin = self.engine.stream_stdin(prompt, system_prompt, bool(session_id))
         cmd = self.engine.stream_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
                                          session_id=session_id, new_session_id=new_session_id, bare=bare)
-        return Run(cmd, prompt, self.env, label, self.engine.stream_events)
+        return Run(cmd, stdin, self.env, label, self.engine.stream_parser())

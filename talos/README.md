@@ -463,7 +463,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
-| `engine` | **live** (issues agents): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
+| `engine` | **live** (issues agents): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues and ideas agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
 | `fallbackEngine` | **live**: the engine runs go to while `engine` is paused on a usage limit (empty = none: the queue waits) |
 | `engines` | **live**: engine → `{model, limitsByModel}` used in place of `model` and `limitsByModel` for runs on that engine, e.g. `{"agy": {"model": {"default": "gemini-4-neon-high"}}}` |
 
@@ -515,13 +515,18 @@ without a restart; runs in flight are never touched.
 
 ### The agy engine (Google Antigravity)
 
-`lib/engines/agy.py` runs an issues agent's issue and record runs with `agy -p` (a Gemini Team subscription) instead
-of `claude -p`, on this machine only; agent.json `engine: "agy"` or `talos dispatch <agent> N --engine agy` picks it,
+`lib/engines/agy.py` runs an issues agent's issue and record runs, and an ideas agent's streamed runs, with `agy -p`
+(a Gemini Team subscription) instead of `claude -p`, on this machine only; agent.json `engine: "agy"` or `talos dispatch <agent> N --engine agy` picks it,
 and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differences from Claude (recorded in
 `tests/fixtures/agy/README.md`):
 
 - **Prompt:** one stream-json message on stdin (`-p= --input-format stream-json`). agy has no system-prompt flag, so
   the role prompt leads a new conversation's prompt.
+- **Streamed (ideas) runs:** same argv without `--json-schema`, with no turn cap (`--print-timeout` at its
+  maximum; Talos stops the run itself). A bare run (lesson consolidation) passes no tool rule, so agy denies every
+  tool. The role prompt leads the first message of a new conversation only. `lib/engines/agy_events.py` turns the
+  stream-json `step_update` lines into the same events as Claude's (reply text, tool steps worded by
+  `ideas/steps.describe`, the result); subagent steps are skipped and agy reports no cost.
 - **Model:** a `gemini-*` model setting is passed as it is; a Claude model name (a run switched with `--engine`)
   becomes `gemini-4-neon-high`, agy's default.
 - **Session:** `--conversation <id>` resumes. A new conversation's id comes in the stream's `init` event and is stored
