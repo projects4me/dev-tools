@@ -3,6 +3,7 @@
   "gaiaUrl": "https://api.local-projects4.me",
   "claudeBin": "",
   "agyBin": "",
+  "agyPrices": {},
   "nodeBin": "node",
   "reconnectSeconds": 10,
   "gaiaAgentsPollSeconds": 300,

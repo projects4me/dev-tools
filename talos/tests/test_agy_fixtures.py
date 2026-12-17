@@ -42,6 +42,15 @@ class AgyFixturesTest(unittest.TestCase):
         self.assertEqual({"input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens"},
                          set(result["usage"]))
 
+    def test_an_error_after_a_reply_keeps_both(self):
+        result = events("stream-error-after-progress.jsonl")[-1]["result"]
+        self.assertEqual("ERROR", result["status"])
+        self.assertTrue(result["response"] and result["error"].startswith("NOT_FOUND (code 404)"))
+        line = next(line for line in text("stream-error-after-progress.stderr.txt").splitlines()
+                    if line.startswith("AGY_ERROR: "))
+        error = json.loads(line[len("AGY_ERROR: "):])
+        self.assertEqual((404, False), (error["error_code"], error["retryable"]))
+
     def test_errors_say_so_in_status_and_finished_reason(self):
         self.assertEqual(("ERROR", "error"), tuple(load("json-error-unknown-model.json")[k]
                                                    for k in ("status", "finished_reason")))
