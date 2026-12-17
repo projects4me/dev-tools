@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import agy_workspace
+from . import agy_workspace, memory
 
 RUNS_DIR = ".runs"
 # the same name as ai/lib/common.py RUNTIME_NAME
@@ -149,7 +149,7 @@ def _share(root, tools, folder, name, agy_servers=None):
         if (root / file_name).exists():
             shutil.copyfile(root / file_name, folder / file_name)
     if agy_servers is not None:
-        agy_workspace.prepare(root, folder, tools, agy_servers)
+        agy_workspace.prepare(root, folder, tools, agy_servers, memory_dir=memory.folder(root))
 
 
 def base_checkout(root, tools, issue, repo):
