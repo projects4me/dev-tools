@@ -356,7 +356,8 @@ def cmd_status(args):
     for (agent, issue), entry in sorted(running.items()):
         lease = LeaseFile(lease_file(agent)).read().get(issue, {})
         where = f"  repo {lease['repo'] or '-'}  slot {lease['slot'] or '-'}" if lease else ""
-        print(f"RUNNING  {agent} #{issue}  on {entry.get('last_model')}  iteration {entry.get('runs')}"
+        print(f"RUNNING  {agent} #{issue}  on {_engine_of(entry, 'last_model')} {entry.get('last_model')}"
+              f"  iteration {entry.get('runs')}"
               f"  since {entry.get('started_at') or '?'}{where}")
         engine, path = engines.live_transcript(entry.get("live_session_id"))
         if not path:
@@ -385,9 +386,15 @@ def cmd_status(args):
     if others:
         print("\nIssues worked before:")
         for (agent, issue), entry in others:
-            print(f"  {agent} #{issue}  runs {entry.get('runs') or 0}  last model {entry.get('last_model') or '-'}"
+            print(f"  {agent} #{issue}  runs {entry.get('runs') or 0}  last {_engine_of(entry, 'last_model')} "
+                  f"{entry.get('last_model') or '-'}"
                   f"  last ended {entry.get('last_ended_at') or '-'}" + ("  escalated" if entry.get("escalated") else ""))
     return 0
+
+
+def _engine_of(row, model_key):
+    """The engine a run or session was made with: as recorded, else the one that owns its model (older rows)."""
+    return row.get("engine") or engines.owner(row.get(model_key))
 
 
 def _print_event_runs(limit=10):
@@ -429,12 +436,12 @@ def _print_live(engine, path, steps):
 
 
 def cmd_runs(args):
-    """Per-run stats from talos.db: model, outcome, cost of that run alone, turns and context size."""
+    """Per-run stats from talos.db: engine, model, outcome, cost of that run alone, turns and context size."""
     rows = run_log.recent(args.limit, args.issue)
     if not rows:
         print("No runs recorded yet.")
         return 0
-    print(f"{'id':>4} {'agent':9} {'issue':>13} {'it':>2} {'model':7} {'resumed':7} {'started':16} {'min':>5} "
+    print(f"{'id':>4} {'agent':9} {'issue':>13} {'it':>2} {'engine':6} {'model':7} {'resumed':7} {'started':16} {'min':>5} "
           f"{'outcome':12} {'cost':>6} {'turns':>5} {'peak':>5}")
     total = 0.0
     for r in rows:
@@ -443,7 +450,8 @@ def cmd_runs(args):
         minutes = f"{r['duration_s'] / 60:.1f}" if r.get("duration_s") else "-"
         peak = f"{(r.get('peak_context_tokens') or 0) // 1000}K" if r.get("peak_context_tokens") else "-"
         what = f"idea {str(r['issue'])[:8]}" if r.get("status_at_start") == run_log.IDEA else str(r["issue"])
-        print(f"{r['id']:>4} {r['agent']:9} {what:>13} {r.get('iteration') or '-':>2} {r.get('model') or '-':7} "
+        print(f"{r['id']:>4} {r['agent']:9} {what:>13} {r.get('iteration') or '-':>2} {_engine_of(r, 'model'):6} "
+              f"{r.get('model') or '-':7} "
               f"{'yes' if r.get('resumed') else 'no':7} {(r.get('started_at') or '')[:16]:16} {minutes:>5} "
               f"{r.get('outcome') or 'running':12} {('$%.2f' % cost) if cost is not None else '-':>6} "
               f"{r.get('turns') if r.get('turns') is not None else '-':>5} {peak:>5}")
@@ -658,7 +666,7 @@ def cmd_check(args):
 
     report("claude", lambda: claude_bin(cfg.get("claudeBin")))
     agents = load_agents(args.agent)
-    others = ({a.engine for a in agents}
+    others = ({a.engine for a in agents} | {a.fallback_engine for a in agents if a.fallback_engine}
               | {name for name, cls in engines.ENGINES.items() if cfg.get(cls.config_key)}) - {engines.DEFAULT}
     for name in sorted(others):     # an engine is checked once an agent uses it or its binary is configured
         engine = engines.get(name)

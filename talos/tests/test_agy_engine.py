@@ -358,7 +358,8 @@ class SessionOwnerTest(unittest.TestCase):
             with self.subTest(engine=engine, last_model=last_model):
                 d = dispatcher_mod.Dispatcher(agent, StubTracker(make_issue()), "claude", dry_run=True,
                                               binaries=lambda e: e.name, engine=engine)
-                session_id, why = d._resumable(agent, {"last_model": last_model}, "s1", "resume s1")
+                session_id, why = d._resumable(engines.get(engine or "claude"), {"last_model": last_model}, "s1",
+                                               "resume s1")
                 self.assertEqual(session_id, kept)
                 if not kept:
                     self.assertIn("new session (the previous one is", why)

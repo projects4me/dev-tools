@@ -88,7 +88,8 @@ def report(outcome, summary, comment):
 # -- sessions (the records table) -------------------------------------------------------------------------------
 
 def session(agent, record):
-    """The record's stored session for the agent: session_id, session_cost_usd, last_ended_at; {} when none."""
+    """The record's stored session for the agent: session_id, session_cost_usd, last_ended_at,
+    engine; {} when none."""
     conn = db.connect()
     try:
         row = conn.execute("SELECT * FROM records WHERE agent = ? AND record = ?", (agent, record.key)).fetchone()
@@ -97,11 +98,12 @@ def session(agent, record):
         conn.close()
 
 
-def save_session(agent, record, session_id, session_cost_usd, last_ended_at):
+def save_session(agent, record, session_id, session_cost_usd, last_ended_at, engine=None):
     conn = db.connect()
     try:
         with conn:
-            conn.execute("INSERT OR REPLACE INTO records (agent, record, session_id, session_cost_usd, last_ended_at) "
-                         "VALUES (?, ?, ?, ?, ?)", (agent, record.key, session_id, session_cost_usd, last_ended_at))
+            conn.execute("INSERT OR REPLACE INTO records (agent, record, session_id, session_cost_usd, last_ended_at, "
+                         "engine) VALUES (?, ?, ?, ?, ?, ?)",
+                         (agent, record.key, session_id, session_cost_usd, last_ended_at, engine))
     finally:
         conn.close()

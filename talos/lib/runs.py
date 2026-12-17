@@ -12,15 +12,17 @@ EVENT = "event"  # status_at_start of an events agent's run; its `issue` is the 
 RECORD = "record"   # status_at_start of a workflow step's run on a record; its `issue` is the record's type:id
 
 
-def start(agent, issue, iteration, model, session_id, resumed, status_at_start, started_at, summary=None):
-    """Record a run as it starts (ended_at stays NULL while it runs). Returns the run id."""
+def start(agent, issue, iteration, model, session_id, resumed, status_at_start, started_at, summary=None, engine=None):
+    """Record a run as it starts (ended_at stays NULL while it runs). Returns the run id. `engine`: the engine it is
+    made with (None: told by the model, engines.owner)."""
     conn = db.connect()
     try:
         with conn:
             cur = conn.execute(
                 "INSERT INTO runs (agent, issue, iteration, model, session_id, resumed, status_at_start, started_at, "
-                "summary) VALUES (?,?,?,?,?,?,?,?,?)",
-                (agent, issue, iteration, model, session_id, int(resumed), status_at_start, started_at, summary))
+                "summary, engine) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (agent, issue, iteration, model, session_id, int(resumed), status_at_start, started_at, summary,
+                 engine))
             run_id = cur.lastrowid
     finally:
         conn.close()
@@ -87,6 +89,17 @@ def recent(limit=20, issue=None):
         else:
             rows = conn.execute("SELECT * FROM runs WHERE issue = ? ORDER BY id DESC LIMIT ?", (issue, limit))
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def last_finished(agent, issue):
+    """The latest finished run of the agent on the issue (or record key), or None."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT * FROM runs WHERE agent = ? AND issue = ? AND ended_at IS NOT NULL "
+                           "ORDER BY id DESC LIMIT 1", (agent, issue)).fetchone()
+        return dict(row) if row else None
     finally:
         conn.close()
 

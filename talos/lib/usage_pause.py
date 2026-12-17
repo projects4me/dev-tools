@@ -1,4 +1,5 @@
-"""The Claude usage-limit pause shared by an agent's worker threads: one pause however many workers hit the limit."""
+"""The usage-limit pauses shared by an agent's worker threads: one per engine (a Claude limit says nothing about
+agy's), and one pause however many workers hit the same limit."""
 
 import threading
 from datetime import datetime, timedelta
@@ -29,6 +30,12 @@ class UsagePause:
     def until(self):
         with self._lock:
             return self._until
+
+    @property
+    def active(self):
+        """True while the pause holds (its deadline is still ahead)."""
+        with self._lock:
+            return self._until is not None and self._until > self._now()
 
     @property
     def stopped(self):
@@ -68,3 +75,49 @@ class UsagePause:
 
     def stop(self):
         self._stopped.set()
+
+
+class UsagePauses:
+    """An agent's usage-limit pause per engine, and which engine the next run goes to: its own, or while that one is
+    paused its fallback engine when that one isn't."""
+
+    def __init__(self, now=_now):
+        self._now = now
+        self._pauses = {}
+        self._stopped = False
+        self._lock = threading.Lock()
+
+    def of(self, engine):
+        """The engine's pause (made the first time it is asked for)."""
+        with self._lock:
+            if engine not in self._pauses:
+                self._pauses[engine] = UsagePause(self._now)
+                if self._stopped:
+                    self._pauses[engine].stop()
+            return self._pauses[engine]
+
+    def pick(self, engine, fallback=""):
+        """The engine to dispatch on: `engine`, or `fallback` while only `engine` is paused."""
+        if fallback and self.of(engine).active and not self.of(fallback).active:
+            return fallback
+        return engine
+
+    def wait(self, engine, fallback=""):
+        """Block until an engine the next run can use is free: `engine`, or `fallback` when there is one (whichever
+        pause ends first). True when this call saw a pause end, False when there was none or stop() interrupted."""
+        names = [n for n in (engine, fallback) if n]
+        paused = [self.of(n) for n in names if self.of(n).active]
+        if len(paused) < len(names):
+            return False
+        ends = [(p.until, i) for i, p in enumerate(paused) if p.until is not None]
+        return paused[min(ends)[1]].wait() if ends else False
+
+    def stop(self):
+        with self._lock:
+            self._stopped = True
+            for pause in self._pauses.values():
+                pause.stop()
+
+    @property
+    def stopped(self):
+        return self._stopped

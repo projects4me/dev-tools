@@ -282,6 +282,7 @@ def read_limit(result, now):
 
 class AntigravityEngine(Engine):
     name = "agy"
+    label = "Antigravity (agy)"
     config_key = "agyBin"
     kinds = ("issues",)
     local_only = True

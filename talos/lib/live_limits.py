@@ -23,7 +23,7 @@ def of(agent):
 
 
 def _start_only(raw):
-    return {k: v for k, v in raw.items() if k not in registry.LIMIT_KEYS}
+    return {k: v for k, v in raw.items() if k not in registry.LIMIT_KEYS + registry.ENGINE_KEYS}
 
 
 def _shown(value):

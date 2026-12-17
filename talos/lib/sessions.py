@@ -1,4 +1,4 @@
-"""Per agent and issue: the Claude session to resume, run count, escalation, and whether a run is in flight.
+"""Per agent and issue: the session to resume (and the engine that made it), run count, escalation, and whether a run is in flight.
 
 Backed by the `issues` table in state/talos.db; values use its column names.
 """
@@ -9,7 +9,7 @@ COLUMNS = ("session_id", "session_cost_usd", "running", "runs", "escalated", "la
            "live_session_id", "started_at", "last_ended_at", "handoff_reason", "handoff_detail", "handoff_at",
            "auto_retries", "next_action", "conflict_attempts", "conflict_noted", "ci_fix_attempts", "adopted_head",
            "conflict_test_running", "conflict_test_at",
-           "pending_status", "pending_assignee", "pending_tries")
+           "pending_status", "pending_assignee", "pending_tries", "engine")
 
 
 def get(agent, issue):

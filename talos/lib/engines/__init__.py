@@ -2,8 +2,8 @@
 
 The four launch sites (the dispatcher's issue and record runs, the events worker and an ideas agent's stream) know
 only the Engine interface (base.py), so a second CLI is one more class here. An agent picks its engine with
-agent.json `engine` (default "claude"), checked by registry.py against ENGINES; `talos dispatch --engine` switches
-one run. agy runs issue and record runs on this machine only.
+agent.json `engine` (default "claude"), checked by registry.py against ENGINES, with `fallbackEngine` and per-engine
+model settings (`engines`), all read live (live_engines.py); `talos dispatch --engine` switches one run. agy runs issue and record runs on this machine only.
 """
 
 import threading

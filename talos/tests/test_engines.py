@@ -31,12 +31,14 @@ class FakeEngine(engines.Engine):
 
     def __init__(self):
         self.calls = []
+        self.agent = None       # the agent of the latest command
 
     def locate(self, configured=None):
         return configured or "fake-bin"
 
     def command(self, binary, agent, model, session_id=None, **options):
         self.calls.append(("command", binary, model, session_id, options))
+        self.agent = agent
         return ["fake", "--model", model]
 
     def stream_command(self, binary, agent, model, system_prompt, **options):
@@ -132,7 +134,6 @@ class DispatcherEngineTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.engine = FakeEngine()
-        self.agents = []
         for p in (mock.patch.object(db, "DB_FILE", self.tmp / "talos.db"),
                   mock.patch.object(record_runs, "RECORDS_DIR", self.tmp / "records"),
                   mock.patch.object(dispatcher_mod, "log", lambda *a, **k: None),
@@ -140,8 +141,7 @@ class DispatcherEngineTest(unittest.TestCase):
                   mock.patch.object(dispatcher_mod.runner.workspaces, "ensure",
                                     lambda root, tools, number, repo: self.tmp / f"issue-{number}"),
                   mock.patch.object(dispatcher_mod.prometheus_warmup, "warm", lambda *a: None),
-                  mock.patch.object(dispatcher_mod.engines, "for_agent",
-                                    lambda agent: self.agents.append(agent) or self.engine)):
+                  mock.patch.object(dispatcher_mod.engines, "get", lambda name=engines.DEFAULT: self.engine)):
             p.start()
             self.addCleanup(p.stop)
         self.cmds = []
@@ -170,7 +170,7 @@ class DispatcherEngineTest(unittest.TestCase):
             d = dispatcher_mod.Dispatcher(make_agent(), tracker, "claude")
             outcome = d.handle(42)
         self.assertEqual(outcome, policy.LIMITED)
-        self.assertGreaterEqual(d._pause.until, RESET)
+        self.assertGreaterEqual(d._pauses.of("fake").until, RESET)
 
     def test_a_record_run_goes_through_the_step_agents_engine(self):
         agent = make_agent()
@@ -180,7 +180,7 @@ class DispatcherEngineTest(unittest.TestCase):
             outcome = dispatcher_mod.Dispatcher(agent, StubTracker(make_issue()), "claude").run_record(
                 record, "Write the retro.", False, None, step)
         self.assertEqual(outcome, "done")
-        self.assertIs(self.agents[-1], step.agent)
+        self.assertIs(self.engine.agent, step.agent)
         self.assertEqual(self.cmds[0][0], "fake")
         self.assertEqual(self.engine.kinds(), ["command", "result", "read_limit", "usage"])
 
