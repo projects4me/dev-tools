@@ -495,6 +495,9 @@ without a restart; runs in flight are never touched.
 ```
 
 - **Per run:** `talos dispatch <agent> N --engine agy` runs one issue on another engine (no fallback then).
+- **Ship prompt per engine:** `engines.<engine>.shipPrompt` replaces the agent's `shipPrompt` for ship sessions on that
+  engine (must contain `{handoff}`). The shipped agy one does the reviews inline, since agy has no subagents, and skips
+  `ai design-review`.
 - **Models and limits per engine:** `engines.<engine>.model` (`default`, `escalate` defaulting to it, `byComplexity`
   defaulting to none) and `limitsByModel` replace the agent's (or its Gaia spec's) for runs on that engine. Without
   them a run on agy maps a Claude model name to agy's default model; Claude can't map a Gemini name, so an agy agent

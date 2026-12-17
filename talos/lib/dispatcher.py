@@ -649,10 +649,10 @@ class Dispatcher:
             outcome = "needs_input"
             comment = comment or f"<p>Escalation was requested on {model}, which is already the top model.</p>"
 
-        if outcome == "ready_to_ship" and self.agent.ship_prompt and repo and not shipping:
+        if outcome == "ready_to_ship" and agent.ship_prompt and repo and not shipping:
             # Ship in a fresh session: the implementing session's context would be re-read on every ship call.
             log(f"#{number} ready to ship, starting a fresh ship session", self.agent.name)
-            return self._run(issue, policy.render_ship_prompt(self.agent, issue, repo, handoff), requested, None,
+            return self._run(issue, policy.render_ship_prompt(agent, issue, repo, handoff), requested, None,
                              escalated=escalated, why="fresh ship session", repo=repo, shipping=True, step=step,
                              pick=pick)
         if outcome == "ready_to_ship":
