@@ -105,6 +105,19 @@ class RunsTest(TempDb):
         row = run_log.recent(1)[0]
         self.assertEqual((row["outcome"], row["turns"], row["peak_context_tokens"]), ("done", 12, 48000))
 
+    def test_finish_stores_the_session_the_engine_reported(self):
+        rid = run_log.start("odysseus", 7, 1, "gemini", "talos-made", False, "new", "2026-10-18T12:00:00+00:00")
+        run_log.finish(rid, "2026-10-18T12:05:00+00:00", 300.0, "done", "ok", None, None, {}, None,
+                       session_id="agy-conversation")
+        self.assertEqual(run_log.recent(1)[0]["session_id"], "agy-conversation")
+
+    def test_finish_without_a_session_keeps_the_one_from_the_start(self):
+        for none in (None, ""):                              # an empty id is no session either
+            rid = run_log.start("odysseus", 7, 1, "sonnet", "s1", False, "new", "2026-10-18T12:00:00+00:00")
+            run_log.finish(rid, "2026-10-18T12:05:00+00:00", 300.0, "done", "ok", None, None, {}, None,
+                           session_id=none)
+            self.assertEqual(run_log.recent(1)[0]["session_id"], "s1")
+
     def test_close_unfinished(self):
         run_log.start("odysseus", 7, 1, "sonnet", "s1", False, "new", "2026-10-18T12:00:00+00:00")
         run_log.close_unfinished("odysseus", 7, "2026-10-18T13:00:00+00:00")

@@ -287,6 +287,7 @@ class GaiaFlowTest(TempDb):
         row = run_log.recent()[0]
         self.assertEqual((row["status_at_start"], row["outcome"], row["cost_usd"], row["model"]),
                          (run_log.IDEA, "replied", 0.25, self.agent.model_default))
+        self.assertEqual(row["session_id"], "sess-1")       # the session the launcher reported, not the one made up
         out = io.StringIO()
         run_log.start("nestor", IDEA, None, "opus", "s-9", False, run_log.IDEA, "2026-10-22T16:41:49+05:00",
                       summary="Recurring issues")

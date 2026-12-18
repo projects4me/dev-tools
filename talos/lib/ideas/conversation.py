@@ -176,7 +176,7 @@ class Conversation:
             run_log.finish(run_id, ended.isoformat(timespec="seconds"), round((ended - started).total_seconds(), 1),
                            outcome, idea.get("title"), cost, (result or {}).get("cost"),
                            self.launcher.engine.usage(session or live_id, started),
-                           log_path.name if log_path else None)
+                           log_path.name if log_path else None, session_id=session)
 
     def _render(self, idea, designed, problems):
         """Render each screen to PNG and store it on the idea; failures become notes in the reply.

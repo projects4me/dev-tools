@@ -218,10 +218,11 @@ class Consolidator:
             outcome = "failed" if result is None else result.get("subtype") if result["is_error"] else "replied"
             log_path = getattr(run, "log_path", None)
             cost = (result or {}).get("cost")
+            session = (result or {}).get("session_id") or session     # agy names its own sessions
             run_log.finish(run_id, ended.isoformat(timespec="seconds"), round((ended - started).total_seconds(), 1),
                            outcome, "Lesson consolidation", cost, cost,
                            self.launcher.engine.usage(session, started),
-                           log_path.name if log_path else None)
+                           log_path.name if log_path else None, session_id=session)
         if result is None or result["is_error"]:
             raise RuntimeError(f"the run failed ({(result or {}).get('subtype') or 'no result'})")
         return result.get("text") or ""

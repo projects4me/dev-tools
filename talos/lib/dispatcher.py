@@ -421,7 +421,7 @@ class Dispatcher:
             priced = prices.run_cost(cost, engine, model, stats)
             record_runs.save_session(self.agent.name, record, new_session, reported, _iso(ended), engine.name)
             run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
-                           priced.usd, reported, stats, log_path.name if log_path else None)
+                           priced.usd, reported, stats, log_path.name if log_path else None, session_id=new_session)
         except Exception:
             run_log.close_unfinished(self.agent.name, record.key, _iso(ended), "talos error")
             raise
@@ -628,7 +628,7 @@ class Dispatcher:
             self._pauses.of(engine.name).succeeded()
         log_name = log_path.name if log_path else "none"
         run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
-                       priced.usd, reported, stats, log_path.name if log_path else None)
+                       priced.usd, reported, stats, log_path.name if log_path else None, session_id=new_session)
         log(f"#{number} {outcome}: {summary} ({priced.text}, {stats['turns']} turns, "
             f"peak context {stats['peak_context_tokens'] // 1000}K, log {log_name})", self.agent.name)
         changed, diff_log = self._runtime_changes(number, guard, runtime_before, log_path)

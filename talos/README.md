@@ -1095,7 +1095,8 @@ Readable by other tools while Talos runs (WAL mode), e.g. a future Projects4Me U
   `maxIterations`), escalation, `running`, the live session id, `started_at`, `last_ended_at`; why it was last
   handed back; automatic restarts; an orchestrator's `next_action` for the next run; merge-conflict attempts.
 - `runs`: one row per Claude run, inserted when it starts (`ended_at` NULL while running): iteration, model,
-  session, resumed or not, status at start, duration, outcome, summary, **`cost_usd` (this run alone)** and
+  session (the one the engine reported when the run ended: agy names its own, so the id Talos makes up at the start
+  is replaced), resumed or not, status at start, duration, outcome, summary, **`cost_usd` (this run alone)** and
   `session_cost_usd` (Claude reports a resumed session's cumulative cost; Talos subtracts what the session had
   already cost), plus turns, input/cache-read/cache-write/output tokens and peak context from the session
   transcript (main session; subagents are in the cost but not the token counts).

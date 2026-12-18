@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import agent_spec, db, engines  # noqa: E402
+from lib import agent_spec, db, engines, runs as run_log  # noqa: E402
 from lib.ideas import consolidation  # noqa: E402
 from lib.ideas import memory as agent_memory  # noqa: E402
 from lib.ideas import browser, page, plan, policy, replay, screens, setup, state, stream, styles  # noqa: E402
@@ -1509,6 +1509,8 @@ class ConsolidationTest(FlowFixture):
         self.assertEqual(self.replies()[-1]["body"], "Answer")
         self.assertEqual(len(self.launcher.calls), 2)
         self.assertEqual(self.status("a0"), ("active", 3, None))
+        consolidated = next(r for r in run_log.recent() if r["summary"] == "Lesson consolidation")
+        self.assertEqual(consolidated["session_id"], "sess-1")    # the session the launcher reported
         self.turn("again", "Answer\n" + memory_block())                 # no new candidates: not checked
         self.assertEqual(len(self.launcher.calls), 3)
 
