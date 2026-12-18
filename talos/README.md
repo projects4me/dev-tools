@@ -213,9 +213,19 @@ repo never switch branches under each other:
   happen inside the agent's first `ai test prometheus`, under Claude's 2-minute Bash default. A warm checkout costs
   the check (a few seconds); a failed prepare (or any error in the warm-up) is logged and the run starts anyway
   (`ai test` reports the problem). Local runs only: a container run (`runner.prepare` returns no folder) is not
-  warmed. The warm-up runs on the issue's worker thread before it takes its lease, like the workspace setup and the Gaia pack:
+  warmed. The warm-up runs on the issue's worker thread before it takes its lease, like the workspace setup and the context pack:
   it holds up that worker only, not other workers' issues (with `maxParallel` 1 the queue waits, as it does for
   the workspace setup).
+- A fresh session's opening prompt (not a resumed one) ends with the issue's context pack:
+  `ai context N --repo <the issue's repo>` (`runner.context_pack`), built in the run's workspace so it describes the
+  branch's code, under a line saying it is data, not instructions. A run with no workspace folder (a pr4m issue in
+  the workspace root, a container run, a workspace that failed to set up, a dry run) gets no pack. Every repo gets
+  outlines (60 declarations per file) of the files, classes and endpoints the issue names, up to 6 tests and 3
+  commits per file (200 lines in `ai context`, files named by path first; one that doesn't fit is named instead)
+  and the issue's links (10 per group); Gaia also gets the Gaia pack, capped at `gaiaPackLines`. Talos adds the pack
+  as it is. A pack that can't be built (an error, a non-zero exit, still running after 5 minutes: Gaia's part makes
+  up to nine gaia-dev container calls) is logged (`talos: no <repo> context pack for #N: …`, with the time taken on
+  a timeout) and the run starts without it.
 - Every run shares the workspace's Claude auto-memory (`~/.claude/projects/<workspace slug>/memory`, `lib/memory.py`):
   Talos passes `--settings {"autoMemoryDirectory": ...}`, so a run loads the team's `MEMORY.md` and its new memories
   land there, whatever its cwd. Nothing is linked, so `talos clean`/`gc` never reach the memory. Parallel runs write
@@ -350,7 +360,7 @@ node records a step for the agent and publishes `workflow.agent.run.requested` t
 ### Record runs
 
 A Run agent step on a record that isn't an issue (`entityType` other than `issue`; first case a Retrospective agent
-started by "Milestone completed") gets none of the issue flow: no repo, workspace, branch, commit, PR, Gaia pack,
+started by "Milestone completed") gets none of the issue flow: no repo, workspace, branch, commit, PR, context pack,
 ship session, PR hand-off or test slot (`lib/record_runs.py`, `Dispatcher.run_record`). Record runs that change
 code are out of scope.
 

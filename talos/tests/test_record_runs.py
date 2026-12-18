@@ -157,6 +157,13 @@ class DispatcherRecordTest(unittest.TestCase):
         self.assertEqual((run.outcome, run.comment, run.summary), ("done", "<p>done</p>", "done"))
         self.assertEqual((tracker.comments, tracker.handoffs, tracker.statuses), ([], [], []))
 
+    def test_a_record_run_gets_no_context_pack(self):
+        with mock.patch.object(dispatcher_mod.runner, "context_pack",
+                               side_effect=AssertionError("a record run built a context pack")):
+            outcome, *_ = self.run_record([result("done")])
+        self.assertEqual(outcome, "done")
+        self.assertNotIn("Context pack", self.runs[0]["prompt"])
+
     def test_it_names_claude_through_the_runner(self):
         # The runner names the binary as it is now (ClaudeCli), as for issue runs (adt-5486).
         with mock.patch.object(dispatcher_mod.runner.Runner, "claude_bin", return_value="/new/claude") as named:

@@ -1,5 +1,7 @@
 """Dispatcher with a stub tracker and runner: iteration limit, model choice, escalation, hand-offs."""
 
+import io
+import subprocess
 import sys
 import json
 import tempfile
@@ -400,17 +402,79 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(json.loads(state["handoff_detail"])["branch"], "claude-issue-42")
         self.assertEqual(json.loads(state["handoff_detail"])["repo"], "gaia")
 
-    def test_gaia_pack_is_built_in_the_issue_workspace(self):
+    def test_context_pack_is_built_for_the_issues_repo_in_its_workspace(self):
         seen = {}
 
         def fake_run(cmd, **kw):
-            seen.update(cwd=kw["cwd"], env=kw["env"])
+            seen.update(cmd=cmd, cwd=kw["cwd"], env=kw["env"])
             return mock.Mock(returncode=0, stdout="PACK")
 
         with mock.patch.object(dispatcher_mod.runner.subprocess, "run", fake_run):
-            self.assertEqual(dispatcher_mod.runner.gaia_pack(42, Path("ws/issue-42")), "PACK")
+            self.assertEqual(dispatcher_mod.runner.context_pack(42, "prometheus", Path("ws/issue-42")), "PACK")
+        self.assertEqual(seen["cmd"][-4:], ["context", "42", "--repo", "prometheus"])
         self.assertEqual(seen["cwd"], Path("ws/issue-42"))
         self.assertEqual(seen["env"]["P4M_WORKSPACE"], str(Path("ws/issue-42")))
+
+    def test_a_failed_context_pack_is_logged_and_empty(self):
+        with mock.patch.object(dispatcher_mod.runner.subprocess, "run",
+                               return_value=mock.Mock(returncode=1, stdout="")), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(dispatcher_mod.runner.context_pack(42, "hermes", Path("ws/issue-42")), "")
+        self.assertIn("no hermes context pack for #42: ai context exit 1", err.getvalue())
+
+    def context_pack_failure(self, error):
+        with mock.patch.object(dispatcher_mod.runner.subprocess, "run", side_effect=error), \
+                mock.patch.object(dispatcher_mod.runner.time, "monotonic", side_effect=[100.0, 412.4]), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(dispatcher_mod.runner.context_pack(42, "ares", Path("ws/issue-42")), "")
+        return err.getvalue().strip()
+
+    def test_a_context_pack_that_times_out_is_logged_with_its_time_and_limit(self):
+        self.assertEqual(self.context_pack_failure(subprocess.TimeoutExpired(["ai"], 300)),
+                         "talos: no ares context pack for #42: ai context still running after 312s (limit 300s)")
+
+    def test_a_context_pack_that_cannot_start_is_logged_with_the_error(self):
+        self.assertEqual(self.context_pack_failure(OSError("no python")),
+                         "talos: no ares context pack for #42: no python")
+
+    def test_the_whole_context_pack_output_is_returned(self):
+        out = "\n".join(["x"] * 1000)
+        with mock.patch.object(dispatcher_mod.runner.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=out)):
+            self.assertEqual(dispatcher_mod.runner.context_pack(42, "prometheus", Path("ws/issue-42")), out)
+
+    def packs_built(self, issue, outcomes, **agent):
+        packs = []
+        with mock.patch.object(dispatcher_mod.runner, "context_pack", lambda *a: packs.append(a) or "PACK"):
+            self.dispatch(issue, outcomes, **agent)
+        return packs
+
+    def test_a_resumed_session_gets_no_context_pack(self):
+        recent = dispatcher_mod._iso(dispatcher_mod._now() - timedelta(minutes=10))
+        sessions.update("odysseus", 42, session_id="s1", session_cost_usd=1.46, last_ended_at=recent)
+        packs = self.packs_built(make_issue(status="feedback"), [result("needs_input", session="s1")],
+                                 **self.feedback_agent())
+        self.assertEqual((self.calls[0]["resume"], packs), ("s1", []))
+        self.assertNotIn("PACK", self.calls[0]["prompt"])
+
+    def test_a_run_without_a_workspace_folder_gets_no_context_pack(self):
+        with mock.patch.object(dispatcher_mod.runner.LocalRunner, "prepare", lambda self, number, repo: None):
+            packs = self.packs_built(make_issue(), [result("needs_input")])
+        self.assertEqual((packs, len(self.models)), ([], 1))
+
+    def test_every_repos_fresh_run_gets_its_context_pack(self):
+        packs = []
+
+        def fake_pack(number, repo, folder):
+            packs.append((number, repo, folder))
+            return f"== {repo} pack"
+
+        projects = {"A Gaia": "gaia", "A Prometheus": "prometheus"}
+        with mock.patch.object(dispatcher_mod.runner, "context_pack", fake_pack):
+            self.dispatch(make_issue(project="A Prometheus"), [result("needs_input")], projects=projects)
+            self.dispatch(make_issue(project="A Gaia"), [result("needs_input")], projects=projects)
+        self.assertEqual(packs, [(42, "prometheus", self.tmp / "issue-42"), (42, "gaia", self.tmp / "issue-42")])
+        self.assertTrue(self.calls[0]["prompt"].endswith("== prometheus pack"))
+        self.assertTrue(self.calls[1]["prompt"].endswith("== gaia pack"))
 
     def test_runner_exception_becomes_failed_run(self):
         tracker = StubTracker(make_issue())
@@ -622,7 +686,7 @@ class DispatcherTest(unittest.TestCase):
 
     def held_dispatcher(self, tracker, **agent):
         queued = []
-        with mock.patch.object(dispatcher_mod.runner, "gaia_pack", lambda n, folder=None: ""):
+        with mock.patch.object(dispatcher_mod.runner, "context_pack", lambda n, repo, folder: ""):
             d = dispatcher_mod.Dispatcher(make_agent(**agent), tracker, "claude")
         d.submit = lambda number, source, reconcile=False: queued.append(number)
         return d, queued
