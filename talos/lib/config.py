@@ -22,6 +22,7 @@ CONTAINER_DIR = STATE_DIR / "containers"   # per-issue ~/.claude of container ru
 CONFIG_FILE = TALOS_DIR / "config.json"
 OUTCOME_SCHEMA = TALOS_DIR / "schema" / "outcome.json"
 LISTENER = TALOS_DIR / "listener" / "listen.js"
+AGY_READING_RULE = TALOS_DIR / "agy" / "reading.md"
 GAIA_MCP = DEV_TOOLS / "gaia-mcp"
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import agy_hook, agy_workspace, workspaces  # noqa: E402
+from lib import agy_hook, agy_workspace, config, workspaces  # noqa: E402
 
 SERVERS = {"gaia": {"type": "stdio", "command": "python3", "args": ["/rt/gaia-mcp/server.py"]}}
 
@@ -161,6 +161,46 @@ class MemoryTest(unittest.TestCase):
         self.assertLessEqual(len(rule.encode("utf-8")), agy_workspace.RULE_LIMIT)
         self.assertIn("cut", rule.splitlines()[-1])
         self.assertTrue(all(l == line.rstrip("\n") for l in rule.splitlines() if l.startswith("- [x]")))
+
+
+class ReadingRuleTest(unittest.TestCase):
+    """agy's reading habits (whole large files, no search first) are steered by an always-on rule of its own."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.folder = Path(self.dir.name)
+
+    def prepare(self):
+        agy_workspace.prepare(self.folder, self.folder, self.folder / "rt", SERVERS)
+
+    def rule(self):
+        return (self.folder / ".agents" / "rules" / agy_workspace.READING_RULE).read_text(encoding="utf-8")
+
+    def test_the_shipped_rule_is_written_always_on(self):
+        self.prepare()
+        rule = self.rule()
+        self.assertTrue(rule.startswith("---\ntrigger: always_on\n---\n"))
+        self.assertTrue(rule.endswith(config.AGY_READING_RULE.read_text(encoding="utf-8")))
+
+    def test_it_says_search_first_and_read_ranges(self):
+        self.prepare()
+        rule = self.rule()
+        for words in ("git grep -n", "StartLine", "EndLine", "translations/*.json"):
+            self.assertIn(words, rule)
+
+    def test_it_fits_agys_rule_limit(self):
+        self.prepare()
+        self.assertLessEqual(len(self.rule().encode("utf-8")), agy_workspace.RULE_LIMIT)
+
+    def test_it_survives_the_rules_folder_being_replaced(self):
+        rules = self.folder / ".claude" / "rules"
+        rules.mkdir(parents=True)
+        (rules / "php.md").write_text("php\n", encoding="utf-8")
+        self.prepare()
+        self.prepare()
+        names = sorted(p.name for p in (self.folder / ".agents" / "rules").iterdir())
+        self.assertEqual(names, sorted(["php.md", agy_workspace.READING_RULE]))
 
 
 class GuardHookTest(unittest.TestCase):
