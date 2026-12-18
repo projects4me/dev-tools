@@ -116,10 +116,12 @@ class EventWorker:
         outcome, summary, comment, _, reset_at, _ = run_policy.read_outcome(result, ended, limit=self.engine.read_limit,
                                                                               who=self.engine.label)
         cost = run_log.incremental_cost(result.get("total_cost_usd"), 0, False)
-        stats = self.engine.usage(result.get("session_id") or live_id, started)
+        session = result.get("session_id") or live_id
+        stats = self.engine.usage(session, started)
         priced = prices.run_cost(cost, self.engine, model, stats)
         run_log.finish(run_id, _iso(ended), round((ended - started).total_seconds(), 1), outcome, summary,
-                       priced.usd, result.get("total_cost_usd"), stats, log_path.name if log_path else None)
+                       priced.usd, result.get("total_cost_usd"), stats, log_path.name if log_path else None,
+                       session_id=session)
         if outcome == run_policy.LIMITED:
             until = self._pause.hit(reset_at)
             store.update(name, key, self.store_path, status=store.QUEUED, outcome=outcome, summary=summary)

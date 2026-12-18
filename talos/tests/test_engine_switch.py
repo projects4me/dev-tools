@@ -222,6 +222,13 @@ class DispatcherEngineSwitchTest(unittest.TestCase):
         self.assertEqual(sessions.get("odysseus", 42)["engine"], "agy")
         self.assertEqual(run_log.recent(1)[0]["engine"], "agy")
 
+    def test_the_run_row_keeps_the_session_the_engine_reported(self):
+        # agy names its own sessions: the id Talos made up at the start is not the transcript's
+        self.said = ["done"]
+        self.dispatcher(make_issue(), engine="agy").handle(42)
+        self.assertEqual(run_log.recent(1)[0]["session_id"], "fake-s")
+        self.assertEqual(sessions.get("odysseus", 42)["session_id"], "fake-s")
+
     def test_the_same_engine_resumes_its_session(self):
         self.worked_on_claude()
         self.said = ["done"]

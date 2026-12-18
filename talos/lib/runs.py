@@ -30,11 +30,14 @@ def start(agent, issue, iteration, model, session_id, resumed, status_at_start, 
     return run_id
 
 
-def finish(run_id, ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd, stats, log_file):
+def finish(run_id, ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd, stats, log_file,
+           session_id=None):
+    """Close a run. `session_id`: the session the engine reported, when it differs from the one recorded at the
+    start (agy names its own sessions, so the id Talos made up at the start is not its transcript's)."""
     sets = ("ended_at = ?, duration_s = ?, outcome = ?, summary = ?, cost_usd = ?, session_cost_usd = ?, "
-            + ", ".join(f"{k} = ?" for k in STATS) + ", log_file = ?")
+            + ", ".join(f"{k} = ?" for k in STATS) + ", log_file = ?" + (", session_id = ?" if session_id else ""))
     values = (ended_at, duration_s, outcome, summary, cost_usd, session_cost_usd, *[stats.get(k) for k in STATS],
-              log_file, run_id)
+              log_file, *([session_id] if session_id else []), run_id)
     conn = db.connect()
     try:
         with conn:

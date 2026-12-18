@@ -162,6 +162,7 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("--json-schema", job.cmd)
         run = run_log.recent(1)[0]
         self.assertEqual((run["status_at_start"], run["outcome"], run["cost_usd"]), (run_log.EVENT, "done", 0.5))
+        self.assertEqual(run["session_id"], "s")            # the session the engine reported, not the one made up
 
     def test_failure_is_kept_and_not_retried(self):
         failed = {"subtype": "success", "session_id": "s",
