@@ -375,6 +375,7 @@ class AntigravityEngine(Engine):
     local_only = True
     names_sessions = True
     needs_run_folder = True
+    folder_entries = (agy_workspace.AGENTS_DIR, agy_workspace.AGENTS_FILE)
 
     def locate(self, configured=None):
         return agy_bin(configured)

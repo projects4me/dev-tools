@@ -548,9 +548,10 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   stream-json `step_update` lines into the same events as Claude's (reply text, tool steps worded by
   `ideas/steps.describe`, the result); subagent steps are skipped and agy reports no cost.
   A non-bare turn runs in its own folder, `<workspace>/.runs/ideas/<agent>-idea<id>` (`lib/ideas/run_folder.py`,
-  adt-5845), laid out as the workspace looks to a Claude turn (`dev-tools` and `.claude` linked to the workspace's
-  own, so per-machine state such as Nestor's map.md is the real one; `.dev-tools-runtime` to the runtime copy;
-  CLAUDE.md copied), with the engine's files written into it first (MCP servers, guard hook and the agent's rules,
+  adt-5845), laid out as the workspace looks to a Claude turn (every top-level folder of the workspace linked but
+  `.git`, `.runs` and the engine's own `.agents`, so `prometheus/docs/...` resolves as in the root and per-machine
+  state such as Nestor's map.md is the real one; a link to a folder the workspace no longer has removed;
+  `.dev-tools-runtime` to the runtime copy; CLAUDE.md copied), with the engine's files written into it first (MCP servers, guard hook and the agent's rules,
   AGENTS.md, skills, rules, memory). Before, a turn started in the workspace root with none of them, so it had no
   Gaia tools. A turn whose denials the folder's guard doesn't keep is refused. Each turn re-points a link left at
   another or a vanished target (a moved workspace, another tooling copy; `workspaces.share`, also used by issue
