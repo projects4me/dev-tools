@@ -111,8 +111,9 @@ def start(agent, cfg, claude):
             codes.update(tracker.project_codes())
         return codes
 
-    launcher = Launcher(claude, agent, env, mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
-                        engine=engines.for_agent(agent))
+    engine = engines.for_agent(agent)
+    launcher = Launcher(engines.Binaries(cfg, claude)(engine), agent, env,
+                        mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env), engine=engine)
     kb = KbSync(sync_as(env), int(cfg.get("kbMaxAgeMinutes", 10)))
     memory = None if source(agent) == "sim" else MemoryStore(tracker.tool, agent.gaia_agent_id or agent.display_name,
                                                               agent.name)

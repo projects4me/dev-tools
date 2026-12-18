@@ -488,6 +488,9 @@ Talos finds the CLI at startup. When an empty `claudeBin` found a binary that is
 extension update deletes the old folder), the next launch finds it again and logs the switch once
 (`lib/claude_cli.py`); a configured `claudeBin` is never replaced. `agyBin` names the Antigravity CLI the same way
 (empty = PATH); it is looked up the first time an agy run needs it, so a machine without agy fails only agy runs.
+An ideas agent on agy (and `talos idea-replay`) gets it when its worker starts (`engines.Binaries`, as issue runs
+do); before adt-5851 it got the claude binary, which refused agy's argv (`unknown option '-='`). Events agents stay
+on Claude (agy's `kinds`).
 `agyPrices` prices agy runs (see [Engines](#engines)).
 
 ### Engines
