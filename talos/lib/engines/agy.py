@@ -30,7 +30,7 @@ from .. import prices
 from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
 from ..mcp import SEARCH, SEARCH_RULE, search_server
 from ..runner import Launch
-from .agy_events import AgyEvents
+from .agy_events import FILE_TOOLS, AgyEvents
 from .base import Engine
 
 DEFAULT_MODEL = "gemini-4-neon-high"        # agy's own default
@@ -59,6 +59,29 @@ def agy_bin(configured=None):
     if not found:
         raise TalosError("Antigravity CLI (agy) not found: set agyBin in dev-tools/talos/config.json")
     return found
+
+
+def allowed_commands(agent):
+    """The commands the agent's own rules let an agy run start (its Bash(...) rules and allowCommands), or None
+    when a plain Bash rule lets it run any."""
+    rules = [r for r in permission_rules(agent.allowed_tools)[0] if r.startswith("command(")]
+    if "command(*)" in rules:
+        return None
+    return list(dict.fromkeys([r[len("command("):-1] for r in rules] + list(agent.allow_commands or ())))
+
+
+def commands_note(agent):
+    """What a streamed agy turn is told about shell commands, or None for an agent that may run any: agy cancels
+    a command no rule names and, headless, ends the turn (a guard hook denial, by contrast, comes back to the
+    model)."""
+    commands = allowed_commands(agent)
+    if commands is None:
+        return None
+    listed = ", ".join(f"`{c}`" for c in commands) or "none"
+    return (f"Shell commands: only these run here: {listed} (every part of a chain must be one of them). agy "
+            f"refuses any other command, and that ends your turn with no reply; a subagent you start has the same "
+            f"limit. Read and find files yourself with your file tools instead ({', '.join(FILE_TOOLS)}: whichever "
+            f"you have).")
 
 
 def permission_rules(tools):
@@ -456,8 +479,31 @@ class AntigravityEngine(Engine):
             cmd += ["--conversation", session_id]
         return cmd
 
-    def stream_stdin(self, prompt, system_prompt, resuming):
-        return stdin_message(prompt if resuming else f"{system_prompt}\n\n---\n\n{prompt}")
+    def stream_stdin(self, prompt, system_prompt, resuming, agent=None):
+        """The first message leads with the role prompt and, for an agent with tools, the commands it may run (agy
+        ends the turn on any other, commands_note)."""
+        if resuming:
+            return stdin_message(prompt)
+        note = commands_note(agent) if agent else None
+        lead = f"{system_prompt}\n\n{note}" if note else system_prompt
+        return stdin_message(f"{lead}\n\n---\n\n{prompt}")
+
+    def refused(self, result):
+        denied = result.get("denied") or []
+        if not denied:                      # a refusal always cuts the turn off, even after some text
+            return None
+        steps = result.get("refused_steps") or []
+        what = "; ".join(steps) if steps else ", ".join(dict.fromkeys(denied)) + (
+            f" (its last step: {result['last_step']})" if result.get("last_step") else "")
+        return f"agy refused {what}, which no permission rule allows, and stopped the turn."
+
+    def denied_retry(self, agent, result):
+        refused = self.refused(result)
+        if not refused:
+            return None
+        note = commands_note(agent)
+        return " ".join(filter(None, ("[Note from Talos]", refused, note,
+                                      "Carry on with the engineer's request and reply.")))
 
     def stream_parser(self):
         return AgyEvents().events

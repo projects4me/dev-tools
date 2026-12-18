@@ -158,7 +158,7 @@ class Launcher:
     def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run", bare=False):
         """Start one streamed run, in the folder run_folder.for_turn gives (a bare run has no tools, so it keeps
         the workspace root)."""
-        stdin = self.engine.stream_stdin(prompt, system_prompt, bool(session_id))
+        stdin = self.engine.stream_stdin(prompt, system_prompt, bool(session_id), agent=None if bare else self.agent)
         folder = None if bare else run_folder.for_turn(self.engine, self.agent, self.mcp, WORKSPACE, DEV_TOOLS,
                                                        self.folder_label or label)
         cmd = self.engine.stream_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,

@@ -69,6 +69,25 @@ class AgyStreamTest(unittest.TestCase):
         self.assertEqual([e["type"] for e in out], ["turn", "text", "said", "step", "turn", "text", "said"])
         self.assertEqual(out[2]["message"], "c:1")
 
+    def test_a_result_names_what_agy_refused(self):
+        # adt-5853: agy cancels a command no rule names and ends the turn SUCCESS; a subagent's step counts too
+        parse = AgyEvents().events
+        parse({"event": "step_update", "step_update": {"step_index": 6, "state": "ACTIVE", "step_type": "tool",
+                                                       "tool_name": "view_file",
+                                                       "tool_info": {"parameters": {"AbsolutePath": "/w/a.md"}}}})
+        parse({"event": "step_update", "step_update": {
+            "step_index": 2, "state": "ERROR", "step_type": "tool", "tool_name": "run_command",
+            "subagent_info": {"id": "s"}, "tool_info": {"parameters": {"CommandLine": "ls -la x"},
+                                                        "error": {"message": "permission denied"}}}})
+        (event,) = parse({"event": "result", "result": {"conversation_id": "c", "status": "SUCCESS", "response": "",
+                                                        "denied_actions": [{"action": "command",
+                                                                            "display_name": "Bash"}]}})
+        self.assertEqual((event["text"], event["denied"]), ("", ["Bash"]))
+        self.assertEqual(event["refused_steps"], ["run_command: ls -la x"])
+        self.assertIn("a.md", event["last_step"])
+        self.assertEqual(engines.get("agy").refused(event),
+                         "agy refused run_command: ls -la x, which no permission rule allows, and stopped the turn.")
+
     def test_subagent_events_are_skipped(self):
         raw = {"event": "step_update", "step_update": {"step_index": 4, "state": "DONE", "step_type": "tool",
                                                        "tool_name": "run_command", "subagent_info": {"id": "s"}}}

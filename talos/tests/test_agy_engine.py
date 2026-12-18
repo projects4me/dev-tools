@@ -411,6 +411,39 @@ class LocateTest(unittest.TestCase):
             self.assertEqual(binaries(engines.get("claude")), "/bin/claude")
             self.assertEqual(binaries(engines.get("agy")), "agy")
 
+    def test_a_streamed_turn_is_told_the_commands_it_may_run(self):
+        # adt-5853: agy ends a turn on a command no rule names, so the first message lists them
+        agent = make_agent(allowed_tools=["Bash(dev-tools/ai/ai kb:*)", "Read"], allow_commands=("ls",))
+        engine = engines.get("agy")
+        self.assertEqual(agy.allowed_commands(agent), ["dev-tools/ai/ai kb", "ls"])
+        first = json.loads(engine.stream_stdin("hi", "role", False, agent=agent))["message"]["content"]
+        self.assertIn("only these run here: `dev-tools/ai/ai kb`, `ls`", first)
+        self.assertTrue(first.startswith("role"))
+        again = json.loads(engine.stream_stdin("more", "role", True, agent=agent))["message"]["content"]
+        self.assertEqual(again, "more")
+
+    def test_a_turn_ended_on_a_refused_tool_gets_a_resume_note(self):
+        agent = make_agent(allowed_tools=["Bash(dev-tools/ai/ai kb:*)"])
+        engine = engines.get("agy")
+        note = engine.denied_retry(agent, {"text": "", "denied": ["Bash"], "refused_steps": ["run_command: find x"]})
+        self.assertIn("agy refused run_command: find x", note)
+        self.assertIn("`dev-tools/ai/ai kb`", note)
+        self.assertIn("its last step: Running y", engine.refused({"denied": ["Bash"], "last_step": "Running y"}))
+        self.assertIn("agy refused Bash", engine.denied_retry(agent, {"text": "partly", "denied": ["Bash"]}))
+        self.assertIsNone(engine.denied_retry(agent, {"text": "", "denied": []}))
+        self.assertIsNone(engines.get().denied_retry(agent, {"text": "", "denied": ["Bash"]}))
+        self.assertIsNone(engines.get().refused({"denied": ["Bash"]}))
+
+    def test_an_agent_that_may_run_any_command_is_not_told_otherwise(self):
+        agent = make_agent(allowed_tools=["Bash", "Read"])
+        engine = engines.get("agy")
+        self.assertIsNone(agy.allowed_commands(agent))
+        self.assertIsNone(agy.commands_note(agent))
+        first = json.loads(engine.stream_stdin("hi", "role", False, agent=agent))["message"]["content"]
+        self.assertEqual(first, "role\n\n---\n\nhi")
+        note = engine.denied_retry(agent, {"denied": ["read_file"]})
+        self.assertNotIn("only these run here", note)
+
     def test_check_reports_signed_in(self):
         with mock.patch.object(agy, "login_problem", lambda binary, env: None):
             self.assertEqual(engines.get("agy").check("/bin/agy"), "/bin/agy, signed in")

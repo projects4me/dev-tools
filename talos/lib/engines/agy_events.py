@@ -1,5 +1,10 @@
 """agy stream-json events for ideas runs: the line parser and agy's tool vocabulary (fixtures: tests/fixtures/agy)."""
+import json
+
+from .. import agy_permissions
 from ..ideas.steps import describe
+
+FILE_TOOLS = ("read_file", "view_file", "list_dir", "find_by_name", "grep_search")   # agy's own read and find tools
 
 
 def agy_tool(name, params):
@@ -7,7 +12,7 @@ def agy_tool(name, params):
     params = params or {}
     if name == "run_command":
         return "Bash", {"command": params.get("CommandLine", "")}
-    if name == "view_file":
+    if name in ("view_file", "read_file"):
         return "Read", {"file_path": params.get("AbsolutePath") or params.get("Path") or ""}
     if name == "grep_search":
         return "Grep", {"pattern": params.get("Query") or params.get("Pattern") or "",
@@ -32,16 +37,24 @@ class AgyEvents:
         self.reply = None       # step_index of the agent_response in progress
         self.text = {}          # step_index -> its text so far
         self.announced = set()  # tool step indexes already shown
+        self.last_step = None   # the last tool step of the main agent, worded: a hint at what a refusal stopped
+        self.tool_lines = []    # every tool step line, subagents' too: agy_permissions.denied_steps reads them
 
     def events(self, raw):
         if raw.get("event") == "result":
             result = raw.get("result") or {}
+            refused = agy_permissions.denied_steps("\n".join(self.tool_lines + [json.dumps(raw)]))
             status = result.get("status")
             return [{"type": "result", "text": result.get("response") or result.get("error") or "",
                      "session_id": result.get("conversation_id"), "cost": None, "turns": result.get("num_turns"),
                      "is_error": status != "SUCCESS",
-                     "subtype": "success" if status == "SUCCESS" else result.get("finished_reason") or "error"}]
+                     "subtype": "success" if status == "SUCCESS" else result.get("finished_reason") or "error",
+                     "denied": [str(d.get("display_name") or d.get("action") or "a tool") if isinstance(d, dict)
+                                else "a tool" for d in result.get("denied_actions") or []],
+                     "refused_steps": refused, "last_step": self.last_step}]
         update = raw.get("step_update") if raw.get("event") == "step_update" else None
+        if isinstance(update, dict) and update.get("step_type") == "tool":
+            self.tool_lines.append(json.dumps(raw))
         if not update or update.get("subagent_info"):
             return []
         index, kind = update.get("step_index"), update.get("step_type")
@@ -51,7 +64,8 @@ class AgyEvents:
             self.announced.add(index)
             info = update.get("tool_info") or {}
             name = update.get("tool_name") or info.get("name") or ""
-            return [{"type": "step", "text": describe(*agy_tool(name, info.get("parameters")))}]
+            self.last_step = describe(*agy_tool(name, info.get("parameters")))
+            return [{"type": "step", "text": self.last_step}]
         return []
 
     def _reply(self, update, index):
