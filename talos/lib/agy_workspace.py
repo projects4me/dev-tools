@@ -3,10 +3,11 @@
 agy reads AGENTS.md (not CLAUDE.md), `.agents/mcp_config.json` (it has no --mcp-config), `.agents/hooks.json`,
 `.agents/skills/<name>/` and `.agents/rules/*.md`. The workspace's Claude auto-memory (memory.py), which Claude runs
 get through `autoMemoryDirectory`, comes as an always-on rule holding its index plus the memory files in
-`.agents/memory/`, read-only: agy writes no lessons back. The agent's tool rules agy can't express (agy_guard.py) go
-in `.agents/talos-guard.json`, which the guard hook reads. The files are written into the run folder, next to the repos'
-worktrees, never into them: the folder's .runs/.gitignore keeps them out of the workspace's git status, and a
-Claude run gets none of them.
+`.agents/memory/`, read-only: agy writes no lessons back. One always-on rule is agy's alone (agy/reading.md:
+search before reading, ranged reads, no large file whole), for the reading habits its runs showed. The agent's tool
+rules agy can't express (agy_guard.py) go in `.agents/talos-guard.json`, which the guard hook reads. The files are
+written into the run folder, next to the repos' worktrees, never into them: the folder's .runs/.gitignore keeps them
+out of the workspace's git status, and a Claude run gets none of them.
 """
 
 import json
@@ -16,11 +17,13 @@ import shutil
 from pathlib import Path
 
 from . import agy_guard, agy_hook
+from .config import AGY_READING_RULE
 
 AGENTS_MD = ("# Agent instructions\n\nThe instructions for this workspace are in CLAUDE.md in this folder; read it "
              "first and follow it. Where it names Claude Code tools or skills, use your own equivalents.\n")
 GUARD_TIMEOUT = 10
 MEMORY_RULE = "talos-memory.md"
+READING_RULE = "talos-reading.md"
 RULE_LIMIT = 24_000             # agy reads at most this many bytes of a rule file
 MEMORY_HEADER = ("---\ntrigger: always_on\n---\n# Workspace memory\n\nLessons learned in this workspace, not in "
                  "CLAUDE.md. Each line names a file in `.agents/memory/`: before acting where one applies, open it "
@@ -51,6 +54,7 @@ def prepare(root, folder, tools, servers, memory_dir=None, guard_rules=None):
     (agents / "hooks.json").write_text(json.dumps(hooks(tools, rules), indent=2), encoding="utf-8")
     copy_skills(root / ".claude" / "skills", agents / "skills")
     write_rules(root / ".claude" / "rules", agents / "rules")
+    write_reading_rule(agents / "rules")
     write_memory(Path(memory_dir) if memory_dir else None, agents)
 
 
@@ -77,6 +81,12 @@ def write_rules(source, dest):
     dest.mkdir(parents=True)
     for rule in sorted(source.glob("*.md")):
         (dest / rule.name).write_text(translate_rule(rule.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def write_reading_rule(dest):
+    """agy's own reading rule (agy/reading.md from the running copy), always on; write_rules runs first."""
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / READING_RULE).write_text(translate_rule(AGY_READING_RULE.read_text(encoding="utf-8")), encoding="utf-8")
 
 
 def write_memory(source, agents):
