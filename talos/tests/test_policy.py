@@ -300,6 +300,16 @@ class BuildCommandTest(unittest.TestCase):
         self.assertEqual(settings, {"autoMemoryDirectory": str(Path("home/projects/W/memory"))})
         self.assertEqual(runner.LocalRunner().memory_dir(Path("m")), Path("m"))
 
+    def test_the_local_runner_prepares_the_workspace_just_before_the_run(self):
+        order, folder = [], Path("ws/.runs/issue-7")
+        local = runner.LocalRunner()
+        with mock.patch.object(runner.LocalRunner, "workspace", staticmethod(lambda n, r: (folder, {}))), \
+                mock.patch.object(runner.workspaces, "path", lambda root, n: folder), \
+                mock.patch.object(runner, "run", lambda *a, **k: order.append("run") or ({}, None)):
+            local.execute(runner.Job("odysseus", 7, "gaia", ["x"], {}, "p", prepare=order.append))
+            local.execute(runner.Job("odysseus", 7, "pr4m", ["x"], {}, "p", prepare=order.append))
+        self.assertEqual(order, [folder, "run", "run"])     # the workspace root (pr4m) gets no run files
+
     def test_repo_settings_merge_with_memory_and_runtime_hook(self):
         extra = {"env": {"BASH_MAX_TIMEOUT_MS": "1000000"}}
         cmd = runner.build_command("claude", make_agent(), "sonnet", extra_settings=extra)

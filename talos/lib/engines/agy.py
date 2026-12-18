@@ -25,7 +25,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from .. import agy_permissions
+from .. import agy_guard, agy_permissions, agy_workspace, memory
 from .. import prices
 from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
 from ..runner import Launch
@@ -89,8 +89,8 @@ def permission_rules(tools):
 def permission_args(agent):
     """The --mode and --settings flags for the agent's tool policy."""
     cmd = []
-    if EDIT_TOOLS & set(agent.allowed_tools or []) or agent.permission_mode in ("acceptEdits", "auto",
-                                                                              "bypassPermissions"):
+    if EDIT_TOOLS & set(agent.allowed_tools or []) or agy_guard.scoped_writes(agent.allowed_tools) \
+            or agent.permission_mode in ("acceptEdits", "auto", "bypassPermissions"):
         cmd += ["--mode", "accept-edits"]
     allow, _ = permission_rules(agent.allowed_tools)
     own = [r[len("command("):-1] for r in allow if r.startswith("command(")]
@@ -104,14 +104,42 @@ def permission_args(agent):
     return cmd
 
 
-def unsupported_denials(tools):
-    """Why agy can't run with these deniedTools (some have no agy rule, so agy would allow them), else None."""
+def unsupported_denials(tools, guarded=False):
+    """Why agy can't run with these deniedTools (some have no agy rule, so agy would allow them), else None.
+    `guarded`: the run folder has the guard hook with the agent's rules, which keeps the path and write denials
+    (agy_guard.covered)."""
     _, skipped = permission_rules(tools)
     lost = skipped + [str(t).strip() for t in tools or [] if str(t).strip() in NO_RULE | EDIT_TOOLS]
+    if guarded:
+        kept = set(agy_guard.covered(tools))
+        lost = [t for t in lost if t not in kept]
     if not lost:
         return None
     return f"agy has no permission rule for deniedTools {', '.join(lost)}, so it would allow them; " \
            f"remove them from the agent's deniedTools or run it on Claude"
+
+
+def unguarded_scope(allowed, guarded):
+    """Why agy can't run an agent whose writes are scoped to paths (Edit(<path>)) without the guard hook: its
+    accept-edits mode would let them through anywhere."""
+    if agy_guard.scoped_writes(allowed) and not guarded:
+        scoped = ", ".join(t for t in allowed if agy_guard.SCOPED.fullmatch(str(t).strip()))
+        return f"agy would let {scoped} write anywhere: the run has no folder for the guard hook that keeps it to " \
+               f"those paths; run it on Claude"
+    return None
+
+
+def guarded(folder, agent):
+    """True when the run folder's rules file (written by AntigravityEngine.prepare) holds this agent's rules, so a
+    file left from another agent's run doesn't count."""
+    if not folder:
+        return False
+    try:
+        content = agy_guard.read_rules(agy_guard.rules_path(folder))
+    except (OSError, ValueError):
+        return False
+    wanted = agy_guard.rules(agent.allowed_tools, agent.denied_tools)
+    return all(content.get(k) == wanted[k] for k in wanted)
 
 
 def model_slug(name):
@@ -358,7 +386,15 @@ class AntigravityEngine(Engine):
             cmd += ["--conversation", session_id]
         return cmd
 
-    def launch(self, binary, agent, limits, session_id=None, on_session=None):
+    def prepare(self, folder, agent, mcp=None, runtime=None):
+        """Write agy's files into the run folder (agy_workspace.py): the agent's MCP servers from its MCP config
+        file, the guard hook for the runtime copy with the agent's rules, AGENTS.md, skills, rules and memory."""
+        servers = json.loads(Path(mcp).read_text(encoding="utf-8")).get("mcpServers", {}) if mcp else {}
+        rules = agy_guard.rules(agent.allowed_tools, agent.denied_tools)
+        agy_workspace.prepare(WORKSPACE, folder, runtime, servers, memory_dir=memory.folder(WORKSPACE),
+                              guard_rules=rules if rules["readDeny"] or rules["writeAllow"] else None)
+
+    def launch(self, binary, agent, limits, session_id=None, on_session=None, workspace=None):
         lead = None if session_id else (f"Your reviewer is {agent.reviewer_name}: they assign you work, answer your "
                                         f"questions and review and merge your PRs.\n\n{agent.role_prompt}")
 
@@ -372,7 +408,8 @@ class AntigravityEngine(Engine):
 
         return Launch(stdin=stdin, env=run_env(), read=read_output, on_line=on_line,
                       timeout=print_timeout_minutes(limits) * 60 + GRACE_SECONDS,
-                      preflight=lambda env: unsupported_denials(agent.denied_tools) or login_problem(binary, env))
+                      preflight=lambda env: unsupported_denials(agent.denied_tools, guarded(workspace, agent))
+                      or unguarded_scope(agent.allowed_tools, guarded(workspace, agent)) or login_problem(binary, env))
 
     def check(self, binary):
         problem = login_problem(binary, {**os.environ, **run_env()})

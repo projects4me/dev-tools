@@ -161,6 +161,86 @@ class LaunchTest(unittest.TestCase):
         self.assertIsNone(agy.unsupported_denials(["Bash(git push:*)", "mcp__gaia__gaia_update_issue"]))
 
 
+class GuardedRunTest(unittest.TestCase):
+    """adt-5844: the run folder gets agy's files, and the guard hook keeps the denials agy's rules can't."""
+    NESTOR_DENIED = ["Write", "NotebookEdit", "PowerShell", "Bash(git:*)", "mcp__gaia__gaia_create_issue",
+                     "Read(**/*.env)", "Read(dev-tools/gaia-mcp/**)", "Read(~/.ssh/**)"]
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.runtime = Path(tempfile.mkdtemp())
+        self.mcp = self.folder.parent / f"{self.folder.name}-mcp.json"
+        self.mcp.write_text(json.dumps({"mcpServers": {"gaia": {"type": "stdio"}}}), encoding="utf-8")
+        self.agent = make_agent(allowed_tools=["Read", "Edit(dev-tools/talos/state/nestor/map.md)"],
+                                denied_tools=self.NESTOR_DENIED)
+
+    def test_the_hook_covers_path_and_write_denials_only_when_installed(self):
+        self.assertIn("Read(**/*.env)", agy.unsupported_denials(self.NESTOR_DENIED))
+        self.assertIsNone(agy.unsupported_denials(self.NESTOR_DENIED, guarded=True))
+        self.assertIn("WebSearch", agy.unsupported_denials(self.NESTOR_DENIED + ["WebSearch"], guarded=True))
+
+    def test_prepare_writes_the_files_and_the_agents_rules(self):
+        with mock.patch.object(agy.memory, "folder", lambda root: None):
+            engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
+        agents = self.folder / ".agents"
+        self.assertEqual(json.loads((agents / "mcp_config.json").read_text(encoding="utf-8")),
+                         {"mcpServers": {"gaia": {"type": "stdio"}}})
+        rules = json.loads((agents / "talos-guard.json").read_text(encoding="utf-8"))
+        self.assertEqual(rules["readDeny"], ["**/*.env", "dev-tools/gaia-mcp/**", "~/.ssh/**"])
+        self.assertEqual(rules["writeAllow"]["Edit"], ["dev-tools/talos/state/nestor/map.md"])
+        hook = json.loads((agents / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIn("talos-guard.json", hook["talos-guard"]["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertTrue((self.folder / "AGENTS.md").is_file())
+
+    def test_the_launch_check_passes_once_the_folder_is_prepared(self):
+        launch = engines.get("agy").launch("/bin/agy", self.agent, LIMITS, workspace=self.folder)
+        signed_in = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "signed in", "")  # noqa: E731
+        with mock.patch.object(agy.subprocess, "run", signed_in):
+            self.assertIn("no permission rule", launch.preflight({}))
+            with mock.patch.object(agy.memory, "folder", lambda root: None):
+                engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
+            self.assertIsNone(launch.preflight({}))
+        without = engines.get("agy").launch("/bin/agy", self.agent, LIMITS)
+        self.assertIn("no permission rule", without.preflight({}))
+
+    def test_a_scoped_edit_without_the_guard_is_refused(self):
+        agent = make_agent(allowed_tools=["Read", "Edit(x.md)"], denied_tools=[])
+        signed_in = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "signed in", "")  # noqa: E731
+        with mock.patch.object(agy.subprocess, "run", signed_in):
+            self.assertIn("write anywhere", engines.get("agy").launch("/bin/agy", agent, LIMITS).preflight({}))
+            with mock.patch.object(agy.memory, "folder", lambda root: None):
+                engines.get("agy").prepare(self.folder, agent, self.mcp, self.runtime)
+            launch = engines.get("agy").launch("/bin/agy", agent, LIMITS, workspace=self.folder)
+            self.assertIsNone(launch.preflight({}))
+
+    def test_another_agents_rules_file_does_not_count_as_guarded(self):
+        with mock.patch.object(agy.memory, "folder", lambda root: None):
+            engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
+        self.assertTrue(agy.guarded(self.folder, self.agent))
+        other = make_agent(allowed_tools=["Read"], denied_tools=["Read(**/*.pem)"])
+        self.assertFalse(agy.guarded(self.folder, other))
+        self.assertFalse(agy.guarded(None, self.agent))
+
+    def test_an_agent_with_nothing_for_the_guard_gets_no_rules_file(self):
+        with mock.patch.object(agy.memory, "folder", lambda root: None):
+            engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
+            engines.get("agy").prepare(self.folder, make_agent(allowed_tools=["Read"], denied_tools=[]), self.mcp,
+                                       self.runtime)
+        self.assertFalse((self.folder / ".agents" / "talos-guard.json").exists())
+
+    def test_a_scoped_edit_turns_on_accept_edits(self):
+        self.assertIn("accept-edits", agy.permission_args(make_agent(allowed_tools=["Edit(a.md)"],
+                                                                     permission_mode="dontAsk")))
+        self.assertNotIn("--mode", agy.permission_args(make_agent(allowed_tools=["Read"], permission_mode="dontAsk")))
+
+    def test_another_agents_rules_are_removed_when_none_are_given(self):
+        from lib import agy_workspace
+        with mock.patch.object(agy.memory, "folder", lambda root: None):
+            engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
+        agy_workspace.prepare(self.folder, self.folder, self.runtime, {})
+        self.assertFalse((self.folder / ".agents" / "talos-guard.json").exists())
+
+
 class ResultTest(unittest.TestCase):
     def test_a_schema_run_is_its_structured_outcome_without_a_cost(self):
         result, read = outcome_of("json-success-schema.json")
