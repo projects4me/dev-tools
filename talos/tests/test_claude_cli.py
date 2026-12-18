@@ -106,7 +106,7 @@ class LaunchSitesTest(unittest.TestCase):
     def test_ideas_launcher(self):
         agent = types.SimpleNamespace(permission_mode="dontAsk", builtin_tools="", allowed_tools=[], denied_tools=[],
                                       max_turns=0)
-        with mock.patch.object(stream, "Run", lambda cmd, *a: cmd):
+        with mock.patch.object(stream, "Run", lambda cmd, *a, **k: cmd):
             cmd = stream.Launcher(Path("/new/claude"), agent, {}).start("hi", "opus", "system")
         self.assertEqual(cmd[0], os.fspath(Path("/new/claude")))
 

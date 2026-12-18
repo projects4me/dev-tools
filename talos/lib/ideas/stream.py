@@ -23,7 +23,8 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import engines
-from ..config import LOG_DIR, WORKSPACE
+from ..config import DEV_TOOLS, LOG_DIR, WORKSPACE
+from . import run_folder
 from .steps import describe
 
 
@@ -86,12 +87,12 @@ def events(raw):
 class Run:
     """One running `claude -p`. Iterate it for events; `stop()` ends it (and its children) from another thread."""
 
-    def __init__(self, cmd, prompt, env, label, parse=events):
+    def __init__(self, cmd, prompt, env, label, parse=events, cwd=None):
         self.parse = parse          # one output line (parsed JSON) -> progress events: the engine's stream_events
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log_path = LOG_DIR / f"{label}-{datetime.now():%Y%m%d-%H%M%S}.jsonl"
         # its own process group on Linux/macOS, so stop() can end the MCP server and Bash children with it
-        self.proc = subprocess.Popen(cmd, cwd=WORKSPACE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(cmd, cwd=cwd or WORKSPACE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                                      start_new_session=os.name != "nt")
         self.stopped = False
@@ -148,12 +149,19 @@ class Run:
 class Launcher:
     """Starts runs for one agent with fixed settings (engine, CLI, MCP config, environment)."""
 
-    def __init__(self, claude, agent, env, mcp=None, engine=None):
+    def __init__(self, claude, agent, env, mcp=None, engine=None, folder_label=None):
         self.claude, self.agent, self.env, self.mcp = claude, agent, env, mcp
         self.engine = engine or engines.get()       # the agent's engine (setup.py); default Claude
+        # the run folder's name when it isn't the run's label: a replay runs beside the live turn of the same idea
+        self.folder_label = folder_label
 
     def start(self, prompt, model, system_prompt, session_id=None, new_session_id=None, label="run", bare=False):
+        """Start one streamed run, in the folder run_folder.for_turn gives (a bare run has no tools, so it keeps
+        the workspace root)."""
         stdin = self.engine.stream_stdin(prompt, system_prompt, bool(session_id))
+        folder = None if bare else run_folder.for_turn(self.engine, self.agent, self.mcp, WORKSPACE, DEV_TOOLS,
+                                                       self.folder_label or label)
         cmd = self.engine.stream_command(os.fspath(self.claude), self.agent, model, system_prompt, mcp=self.mcp,
-                                         session_id=session_id, new_session_id=new_session_id, bare=bare)
-        return Run(cmd, stdin, self.env, label, self.engine.stream_parser())
+                                         session_id=session_id, new_session_id=new_session_id, bare=bare,
+                                         workspace=folder)
+        return Run(cmd, stdin, self.env, label, self.engine.stream_parser(), cwd=folder)

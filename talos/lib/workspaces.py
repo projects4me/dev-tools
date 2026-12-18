@@ -118,9 +118,6 @@ def ensure(root, tools, issue, repo):
     root, tools = Path(root), Path(tools)
     folder = path(root, issue)
     folder.mkdir(parents=True, exist_ok=True)
-    ignore = folder.parent / ".gitignore"
-    if not ignore.exists():              # keep the runs out of the workspace repo's `git status`
-        ignore.write_text("*\n", encoding="utf-8")
     name = REPO_PATH.get(repo, repo)
     if is_link(folder / name):
         # A link in the repo's place (a dev-tools/ link to the runtime copy, made when the issue was in another
@@ -140,12 +137,35 @@ def _share(root, tools, folder, name):
     links = {RUNTIME_NAME: tools, **{n: root / n for n in LINKED}}
     if name != "dev-tools":
         links["dev-tools"] = tools
-    for link_name, target in links.items():
-        if target.exists() and not os.path.lexists(folder / link_name):
-            link(target, folder / link_name)
+    share(root, folder, links)
+
+
+def share(root, folder, links):
+    """Lay out a run folder under <root>/.runs: create it (and the .gitignore that keeps the runs out of the
+    workspace repo's `git status`), point each of `links` (name -> target) at its target, re-pointing a link left
+    at another or a vanished target (a moved workspace, another tooling copy), and copy the SHARED files. A target
+    that doesn't exist gets no link."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = Path(root) / RUNS_DIR / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+    for name, target in links.items():
+        where = folder / name
+        if is_link(where) and not _points_at(where, target):
+            unlink(where)
+        if Path(target).exists() and not os.path.lexists(where):
+            link(target, where)
     for file_name in SHARED:
-        if (root / file_name).exists():
-            shutil.copyfile(root / file_name, folder / file_name)
+        if (Path(root) / file_name).exists():
+            shutil.copyfile(Path(root) / file_name, folder / file_name)
+
+
+def _points_at(link_path, target):
+    try:
+        return Path(os.path.realpath(link_path)) == Path(os.path.realpath(target)) and Path(target).exists()
+    except OSError:
+        return False
 
 
 def base_checkout(root, tools, issue, repo):

@@ -19,7 +19,7 @@ class ClaudeEngine(Engine):
     def command(self, binary, agent, model, session_id=None, **options):
         return runner.build_command(binary, agent, model, session_id, **options)
 
-    def stream_command(self, binary, agent, model, system_prompt, **options):
+    def stream_command(self, binary, agent, model, system_prompt, workspace=None, **options):
         return stream.build_command(binary, agent, model, system_prompt, **options)
 
     def stream_events(self, raw):

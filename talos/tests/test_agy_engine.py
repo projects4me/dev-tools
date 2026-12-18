@@ -228,6 +228,17 @@ class GuardedRunTest(unittest.TestCase):
                                        self.runtime)
         self.assertFalse((self.folder / ".agents" / "talos-guard.json").exists())
 
+    def test_an_idea_turn_runs_only_in_a_guarded_folder(self):
+        engine = engines.get("agy")
+        with self.assertRaisesRegex(TalosError, "no permission rule"):
+            engine.stream_command("/bin/agy", self.agent, "gemini-4-neon-high", "sys")
+        with mock.patch.object(agy.memory, "folder", lambda root: None):
+            engine.prepare(self.folder, self.agent, self.mcp, self.runtime)
+        cmd = engine.stream_command("/bin/agy", self.agent, "gemini-4-neon-high", "sys", workspace=self.folder)
+        self.assertIn("accept-edits", cmd)
+        self.assertTrue(engine.needs_run_folder)
+        self.assertFalse(engines.get("claude").needs_run_folder)
+
     def test_a_scoped_edit_turns_on_accept_edits(self):
         self.assertIn("accept-edits", agy.permission_args(make_agent(allowed_tools=["Edit(a.md)"],
                                                                      permission_mode="dontAsk")))

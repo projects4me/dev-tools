@@ -1,6 +1,7 @@
 """The files an agy run finds in its workspace: AGENTS.md, MCP config, guard hook, skills and translated rules."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import agy_hook, agy_workspace  # noqa: E402
+from lib import agy_hook, agy_workspace, workspaces  # noqa: E402
 
 SERVERS = {"gaia": {"type": "stdio", "command": "python3", "args": ["/rt/gaia-mcp/server.py"]}}
 
@@ -86,6 +87,17 @@ class PrepareTest(unittest.TestCase):
         self.prepare()
         self.assertFalse((self.folder / ".agents" / "rules" / "php.md").exists())
         self.assertFalse((self.folder / ".agents" / "skills" / "run-tests" / "SKILL.md").exists())
+
+    def test_a_rules_dev_tools_names_what_the_folders_dev_tools_is(self):
+        rules = {"readDeny": ["**/*.env"], "writeAllow": {}}
+        agy_workspace.prepare(self.root, self.folder, self.tools, SERVERS, guard_rules=rules)
+        self.assertEqual(json.loads(self.read(".agents/talos-guard.json"))["aliases"], {"dev-tools": str(self.tools)})
+        checkout = self.root / "dev-tools"           # an idea turn: dev-tools links to the workspace's checkout
+        checkout.mkdir()
+        workspaces.link(checkout, self.folder / "dev-tools")
+        agy_workspace.prepare(self.root, self.folder, self.tools, SERVERS, guard_rules=rules)
+        self.assertEqual(json.loads(self.read(".agents/talos-guard.json"))["aliases"],
+                         {"dev-tools": os.path.realpath(checkout)})
 
     def test_a_workspace_without_skills_or_rules(self):
         other = Path(self.dir.name) / "bare"

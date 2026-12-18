@@ -10,6 +10,7 @@ Claude run gets none of them.
 """
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -40,7 +41,11 @@ def prepare(root, folder, tools, servers, memory_dir=None, guard_rules=None):
     rules = None
     if guard_rules is not None:
         rules = agy_guard.rules_path(folder)
-        agy_guard.write_rules(rules, guard_rules, [folder, root], {"dev-tools": tools})
+        # a glob's dev-tools/ names what the folder's own dev-tools is (an issue run: the runtime copy or the issue's
+        # worktree; an idea turn: the workspace's checkout), not always the runtime copy
+        dev_tools = Path(folder) / "dev-tools"
+        alias = os.path.realpath(dev_tools) if os.path.lexists(dev_tools) else tools
+        agy_guard.write_rules(rules, guard_rules, [folder, root], {"dev-tools": alias})
     elif agy_guard.rules_path(folder).exists():
         agy_guard.rules_path(folder).unlink()          # another agent's rules from an earlier run
     (agents / "hooks.json").write_text(json.dumps(hooks(tools, rules), indent=2), encoding="utf-8")

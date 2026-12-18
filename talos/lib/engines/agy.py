@@ -129,6 +129,13 @@ def unguarded_scope(allowed, guarded):
     return None
 
 
+def rules_problem(agent, folder):
+    """Why `agent` can't run in `folder`: a denial or a scoped write that neither agy nor the folder's guard rules
+    keep (None: it can)."""
+    kept = guarded(folder, agent)
+    return unsupported_denials(agent.denied_tools, kept) or unguarded_scope(agent.allowed_tools, kept)
+
+
 def guarded(folder, agent):
     """True when the run folder's rules file (written by AntigravityEngine.prepare) holds this agent's rules, so a
     file left from another agent's run doesn't count."""
@@ -357,6 +364,7 @@ class AntigravityEngine(Engine):
     kinds = ("issues", "ideas")        # events stay on Claude
     local_only = True
     names_sessions = True
+    needs_run_folder = True
 
     def locate(self, configured=None):
         return agy_bin(configured)
@@ -408,8 +416,7 @@ class AntigravityEngine(Engine):
 
         return Launch(stdin=stdin, env=run_env(), read=read_output, on_line=on_line,
                       timeout=print_timeout_minutes(limits) * 60 + GRACE_SECONDS,
-                      preflight=lambda env: unsupported_denials(agent.denied_tools, guarded(workspace, agent))
-                      or unguarded_scope(agent.allowed_tools, guarded(workspace, agent)) or login_problem(binary, env))
+                      preflight=lambda env: rules_problem(agent, workspace) or login_problem(binary, env))
 
     def check(self, binary):
         problem = login_problem(binary, {**os.environ, **run_env()})
@@ -417,12 +424,16 @@ class AntigravityEngine(Engine):
             raise TalosError(problem)
         return f"{binary}, signed in"
 
-    def stream_command(self, binary, agent, model, system_prompt, session_id=None, bare=False, **_claude_only):
+    def stream_command(self, binary, agent, model, system_prompt, session_id=None, bare=False, workspace=None,
+                       **_claude_only):
         """The streamed (ideas agent) argv: no outcome schema, and no tool rule at all for a bare run (agy denies
         what no rule allows). The role prompt leads the first message (stream_stdin), so system_prompt, and the
-        Claude-only mcp and new_session_id, are not used here. A denial agy can't enforce is refused."""
-        if not bare and unsupported_denials(agent.denied_tools):
-            raise TalosError(unsupported_denials(agent.denied_tools))
+        Claude-only mcp and new_session_id, are not used here. A denial neither agy nor the guard hook in the
+        turn's prepared folder (`workspace`) keeps is refused."""
+        if not bare:
+            problem = rules_problem(agent, workspace)
+            if problem:
+                raise TalosError(problem)
         cmd = [os.fspath(binary), "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
                "--model", model_slug(model), "--print-timeout", f"{NO_CAP_MINUTES}m"]
         if not bare:
