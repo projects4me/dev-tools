@@ -55,9 +55,10 @@ class CommandTest(unittest.TestCase):
         settings = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]
         self.assertEqual(settings["allow"][:4], ["command(dev-tools/ai/ai)", "command(git diff)", "mcp(gaia/*)",
                                                  "mcp(mnemosyne/facts)"])
-        self.assertEqual(settings["allow"][4:], [r for r in agy_permissions.rules(
+        self.assertEqual(settings["allow"][4:-1], [r for r in agy_permissions.rules(
             WORKSPACE, tempfile.gettempdir(), ["dev-tools/ai/ai", "git diff"], coding=True)
             if r not in settings["allow"][:4]])                # the profile follows, without repeats
+        self.assertEqual(settings["allow"][-1], "mcp(search/*)")   # the code search server every agy run gets
         self.assertEqual(settings["deny"], ["command(git push)"])
         self.assertNotIn("--conversation", cmd)
         self.assertNotIn("--max-budget-usd", cmd)
@@ -78,7 +79,8 @@ class CommandTest(unittest.TestCase):
         cmd = self.engine.command("agy", agent, "x", limits=LIMITS)
         self.assertNotIn("--mode", cmd)
         self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), {"permissions": {"allow": [
-            f"read_file({WORKSPACE.as_posix()})", f"read_file({Path(tempfile.gettempdir()).as_posix()})"]}})
+            f"read_file({WORKSPACE.as_posix()})", f"read_file({Path(tempfile.gettempdir()).as_posix()})",
+            "mcp(search/*)"]}})
 
     def test_the_agents_allow_commands_add_to_the_profile(self):
         cmd = self.engine.command("agy", make_agent(kind="ideas", allow_commands=("make",)), "x", limits=LIMITS)
@@ -184,7 +186,7 @@ class GuardedRunTest(unittest.TestCase):
             engines.get("agy").prepare(self.folder, self.agent, self.mcp, self.runtime)
         agents = self.folder / ".agents"
         self.assertEqual(json.loads((agents / "mcp_config.json").read_text(encoding="utf-8")),
-                         {"mcpServers": {"gaia": {"type": "stdio"}}})
+                         {"mcpServers": {"gaia": {"type": "stdio"}}})      # Read denials: no search server
         rules = json.loads((agents / "talos-guard.json").read_text(encoding="utf-8"))
         self.assertEqual(rules["readDeny"], ["**/*.env", "dev-tools/gaia-mcp/**", "~/.ssh/**"])
         self.assertEqual(rules["writeAllow"]["Edit"], ["dev-tools/talos/state/nestor/map.md"])

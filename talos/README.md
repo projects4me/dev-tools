@@ -602,6 +602,12 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `.agents/rules/talos-memory.md` holding `MEMORY.md` (cut at a whole line at agy's 24 KB rule limit) and the memory
   files copied into `.agents/memory/`, both replaced on every run. Read-only: agy writes no lessons back, and a
   workspace without `MEMORY.md` gets neither.
+- **Code search** (adt-5848): agy has no search tool (it greps through `run_command` and reads whole files one by
+  one), so `prepare` adds the read-only `search` server (`search-mcp/`, from the copy Talos runs from, started with
+  Talos' Python) to the run's `.agents/mcp_config.json`: `search` (git grep over the run folder's checkouts) and
+  `read_ranges` (several files' line ranges in one call). The run's rules allow `mcp(search/*)` without an
+  agent.json change; `lib/engines/agy.py` `may_search` decides both. An agent with `Read(<glob>)` denials (Nestor) gets
+  neither, because the server doesn't keep them. Claude runs don't get it (they have Grep and Read).
 - Not yet: a per-run `HOME`, and the `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
