@@ -191,7 +191,7 @@ class LeftoversTest(unittest.TestCase):
 
 class DoneTriggerTest(unittest.TestCase):
     def dispatcher(self, **kw):
-        with mock.patch.object(dispatcher_mod.runner, "gaia_pack", lambda n, folder=None: ""):
+        with mock.patch.object(dispatcher_mod.runner, "context_pack", lambda n, repo, folder: ""):
             return dispatcher_mod.Dispatcher(make_agent(), StubTracker(make_issue()), "claude", **kw)
 
     def test_status_event_queues_a_collection_run_by_the_release_worker(self):

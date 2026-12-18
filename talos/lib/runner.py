@@ -393,18 +393,24 @@ def _kill_tree(proc):
             pass
 
 
-def gaia_pack(number, folder=None, timeout=300):
-    """`ai context <issue>` output for a Gaia issue, or "" when it can't be built (the run goes on without it).
-    Built from the issue's workspace folder when there is one, so the pack describes the branch's code."""
+def context_pack(number, repo, folder, timeout=300):
+    """`ai context <issue> --repo <repo>` built in the issue's workspace folder (so it describes the branch's code);
+    "" when it can't be built (the run goes on without it). The timeout covers Gaia's part too, up to nine gaia-dev
+    calls in throwaway containers."""
+    started = time.monotonic()
     try:
-        r = subprocess.run([sys.executable, str(DEV_TOOLS / "ai" / "ai.py"), "context", str(number), "--repo", "gaia"],
-                           cwd=folder or WORKSPACE, env={**os.environ, **(workspaces.env(folder) if folder else {})},
+        r = subprocess.run([sys.executable, str(DEV_TOOLS / "ai" / "ai.py"), "context", str(number), "--repo", repo],
+                           cwd=folder, env={**os.environ, **workspaces.env(folder)},
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"talos: no Gaia pack for #{number}: {e}", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print(f"talos: no {repo} context pack for #{number}: ai context still running after "
+              f"{time.monotonic() - started:.0f}s (limit {timeout}s)", file=sys.stderr)
+        return ""
+    except OSError as e:
+        print(f"talos: no {repo} context pack for #{number}: {e}", file=sys.stderr)
         return ""
     if r.returncode != 0:
-        print(f"talos: no Gaia pack for #{number}: ai context exit {r.returncode}", file=sys.stderr)
+        print(f"talos: no {repo} context pack for #{number}: ai context exit {r.returncode}", file=sys.stderr)
         return ""
     return r.stdout

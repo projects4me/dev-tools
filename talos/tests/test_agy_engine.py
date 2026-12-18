@@ -505,7 +505,7 @@ class DispatchDryRunTest(unittest.TestCase):
         for p in (mock.patch.object(db, "DB_FILE", self.tmp / "talos.db"),
                   mock.patch.object(dispatcher_mod, "log", lambda text, *a: self.lines.append(text)),
                   mock.patch.object(dispatcher_mod, "lease_file", lambda name: self.tmp / f"{name}-leases.json"),
-                  mock.patch.object(dispatcher_mod.runner, "gaia_pack", lambda *a: "")):
+                  mock.patch.object(dispatcher_mod.runner, "context_pack", lambda *a: "")):
             p.start()
             self.addCleanup(p.stop)
 

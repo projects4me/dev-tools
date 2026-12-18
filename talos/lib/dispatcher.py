@@ -485,8 +485,8 @@ class Dispatcher:
         return engines.get(name), on_engine(agent, name, choice.settings)
 
     def _start(self, issue, repo, prompt, model, session_id, why, step=None, pick=None):
-        """Prepare the issue's workspace (and a Prometheus checkout's test deps), add the Gaia pack to a fresh session's
-        prompt, and run."""
+        """Prepare the issue's workspace (and a Prometheus checkout's test deps), add the repo's context pack to a fresh
+        session's prompt, and run."""
         number = issue["number"]
         folder = workspace_error = None
         if not self.dry_run:                  # the workspace first: the pack is built from it
@@ -500,8 +500,8 @@ class Dispatcher:
         if folder and repo == prometheus_warmup.REPO:     # a cold test env would eat the agent's first `ai test`
             prometheus_warmup.warm(number, Path(folder) / workspaces.REPO_PATH.get(repo, repo),
                                    lambda text: log(text, self.agent.name))
-        if repo == "gaia" and not session_id:     # a resumed session already has it
-            prompt = policy.with_pack(prompt, runner.gaia_pack(number, folder))
+        if folder and not session_id:         # a resumed session already has it; no folder, no branch to describe
+            prompt = policy.with_pack(prompt, runner.context_pack(number, repo, folder))
         return self._run(issue, prompt, model, session_id, why=why, repo=repo, workspace_error=workspace_error,
                          step=step, pick=pick)
 
