@@ -10,7 +10,7 @@ class Engine:
     needs_run_folder = False    # reads its setup (MCP servers, hooks) from the folder it runs in, not from flags
     folder_entries = ()         # the names prepare() writes into that folder, never links to the workspace's
     config_key = ""             # config.json key naming its binary (e.g. claudeBin)
-    kinds = ("issues", "ideas", "events")   # the agent kinds (registry.py) it can run
+    kinds = ("issues", "ideas", "events")   # the agent kinds (registry.py) it can run; an engine adds "orchestrator" with single_command
     local_only = False          # True = runs on this machine only (no container runner)
     names_sessions = False      # True = the CLI names a new session itself (Talos can't give it new_session_id)
 
@@ -45,6 +45,16 @@ class Engine:
         """How runner.run starts and reads this CLI (a runner.Launch), or None for claude -p's way. `on_session(id)`
         is called once the run's session id is known, for a CLI that can't be given one up front; `workspace` is the
         run folder (prepare), None when the run has none."""
+        return None
+
+    def single_command(self, binary, model, limits, role_prompt, schema_file, program):
+        """The argv of a run to a structured outcome that may start one program only (`program`, e.g. Agamemnon's
+        `aga`) and has no MCP servers: a triage session. `schema_file` is the outcome schema's path; the prompt
+        goes on stdin."""
+        raise NotImplementedError
+
+    def single_launch(self, binary, role_prompt, limits):
+        """How runner.run starts and reads a single_command run (a runner.Launch), or None for claude -p's way."""
         return None
 
     def check(self, binary):

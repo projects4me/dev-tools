@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import claude_cli, container, runner  # noqa: E402
+from lib import claude_cli, container, registry, runner  # noqa: E402
 from lib.agamemnon import triage  # noqa: E402
 from lib.claude_cli import ClaudeCli  # noqa: E402
 from lib.config import TalosError  # noqa: E402
@@ -111,10 +111,12 @@ class LaunchSitesTest(unittest.TestCase):
         self.assertEqual(cmd[0], os.fspath(Path("/new/claude")))
 
     def test_agamemnon_triage(self):
-        settings = types.SimpleNamespace(aga_max_turns=5, aga_max_cost_usd=1.0)
+        agent = types.SimpleNamespace(name="agamemnon",
+                                      orchestration=types.SimpleNamespace(aga_max_turns=5, aga_max_cost_usd=1.0))
         runs = []
-        launch = triage.launcher(Path("/new/claude"), "agamemnon", settings, Path("."),
-                                 lambda cmd, *a, **kw: runs.append(cmd))
+        choice = registry.EngineChoice("claude", "", {})
+        launch = triage.launcher(agent, lambda: choice, lambda engine: Path("/new/claude"), Path("."),
+                                 lambda cmd, *a, **kw: (runs.append(cmd), (None, None))[1])
         launch("text", "opus", 1, 5486)
         self.assertEqual(runs[0][0], os.fspath(Path("/new/claude")))
 

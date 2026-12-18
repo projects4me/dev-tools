@@ -474,7 +474,7 @@ their events), and an env file with its `GAIA_*` credentials.
 | `permissionMode`, `allowedTools` | passed to `claude -p` |
 | `rolePrompt` | file appended to the system prompt: the agent's role and headless rules |
 | `runner` | where runs execute: this machine (default) or `{"type": "container", "image": ...}`, see "Container runs" |
-| `engine` | **live** (issues agents): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues and ideas agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
+| `engine` | **live** (issues agents and the orchestrator's triage sessions): the coding-agent CLI its runs use (`lib/engines/`): `claude` (the default, `claude -p`) for every kind, or `agy` (Google Antigravity, issues, ideas and orchestrator agents on the local runner only; see "The agy engine"); checked at load. `talos dispatch --engine` switches one run. See [Engines](#engines) |
 | `fallbackEngine` | **live**: the engine runs go to while `engine` is paused on a usage limit (empty = none: the queue waits) |
 | `engines` | **live**: engine → `{model, limitsByModel}` used in place of `model` and `limitsByModel` for runs on that engine, e.g. `{"agy": {"model": {"default": "gemini-4-neon-high"}}}`; `agy` also takes `allowCommands`, programs added to its permission profile (see [The agy engine](#the-agy-engine-google-antigravity)) |
 
@@ -908,10 +908,10 @@ and is `enabled: false` until the engineer turns it on.
   an automatic merge it hands back, except while paused; a merge conflict, before the worker's attempt and once its
   automatic attempts are used up), it
   classifies the incident first. An incident type in the premise opens an incident (`aga_incidents`, with its source
-  and model) and runs a headless Claude Code session the way Nestor runs: role prompt `agents/agamemnon/role.md`,
+  and model) and runs a headless session on the agent's engine (`engine`, `fallbackEngine`, `engines`, read live from agamemnon's agent.json and agent.local.json; Claude by default, or agy, see [Engines](#engines)): role prompt `agents/agamemnon/role.md`,
   the incident packet as input, only `Bash(dev-tools/agamemnon/aga:*)` allowed, no MCP servers, `AGA_INCIDENT` set,
-  in the workspace root; model from `agaModel` (Sonnet; Opus for `merge_conflict`), at most `agaMaxTurns` (40) turns
-  and `agaMaxCostUsd` ($2). Sessions run one at a time on their own thread, so sweeps go on; while the incident is
+  in the workspace root; model from `agaModel` (Sonnet; Opus for `merge_conflict`; on agy `engines.agy.model.default`, else agy's default model), at most `agaMaxTurns` (40) turns
+  and `agaMaxCostUsd` ($2). On agy the turn cap becomes a `--print-timeout`, the budget does not apply (agy reports no cost), the role prompt leads the prompt, and `--settings` allows only `command(dev-tools/agamemnon/aga)`; a tool agy denies ends the session `owner` with the denial in the comment. A usage limit pauses that engine only, and the next session goes to the fallback engine. Sessions run one at a time on their own thread, so sweeps go on; while the incident is
   open the sweeps leave the issue alone. The session answers `resolved` or `owner` (`schema/agamemnon-outcome.json`);
   `owner`, an error or a limit hands the issue to the owner as before (an issue Agamemnon holds is assigned to them,
   in_review for merges and conflicts) with its comment. Not triaged, with a comment saying why: a type outside the
@@ -1180,7 +1180,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/workflow_steps.py` | workflow Run agent steps: the user-scoped event, claim, the agent spec applied, run through the dispatcher, report |
 | `lib/record_runs.py` | Run agent steps on a record that isn't an issue: the record and its context block, the scratch folder, the per-record session, the outcome reported |
 | `lib/pr_handoff.py` | hands on a shipped PR by its milestone: `ai handoff` to the merger (auto-merge milestones) or the reviewer |
-| `lib/engines/` | the `Engine` interface the launch sites (dispatcher issue and record runs, events worker, ideas stream) use for the coding-agent CLI: argv, result, usage, limits, binary; `ClaudeEngine` wraps the `claude -p` code below |
+| `lib/engines/` | the `Engine` interface the launch sites (dispatcher issue and record runs, events worker, ideas stream, Agamemnon's triage session) use for the coding-agent CLI: argv, result, usage, limits, binary; `ClaudeEngine` wraps the `claude -p` code below |
 | `lib/runner.py` | builds and runs the `claude -p` command, keeps its output; the `Runner` interface and `LocalRunner` |
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |

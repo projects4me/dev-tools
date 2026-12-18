@@ -141,6 +141,17 @@ class RegistryTest(unittest.TestCase):
                          (True, {"default": "sonnet", "merge_conflict": "opus"}, 40, 2.0, 10.0, 1))
         self.assertEqual(o.aga_file_bugs_per_day, 3)
 
+    def test_the_orchestrator_picks_its_engine(self):
+        agent = registry.load_agent(self.folder)
+        self.assertEqual((agent.engine, agent.fallback_engine), ("claude", ""))
+        self.write(engine="agy", fallbackEngine="claude", engines={"agy": {"model": {"default": "gemini-x"}}})
+        agent = registry.load_agent(self.folder)
+        self.assertEqual((agent.engine, agent.fallback_engine), ("agy", "claude"))
+        self.assertEqual(agent.engine_settings["agy"]["model_default"], "gemini-x")
+        self.write(engine="nope")
+        with self.assertRaisesRegex(TalosError, "engine must be one of"):
+            registry.load_agent(self.folder)
+
     def test_validation(self):
         raw = json.loads((AGAMEMNON / "agent.json").read_text(encoding="utf-8"))
         del raw["worker"]

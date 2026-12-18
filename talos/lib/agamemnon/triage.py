@@ -1,5 +1,5 @@
 """Triage: where the orchestrator would hand an issue to the owner, an incident the classifier puts in the premise gets a
-headless Claude Code session instead (the way Nestor runs), with the incident packet as its input and only `aga` to act
+headless coding-agent session instead (on the agent's engine, lib/engines/), with the incident packet as its input and only `aga` to act
 with. Outside the premise, past the limits, or when the session ends without resolving it, the issue goes to the owner
 as before, with a comment.
 
@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import engines
 from ..config import TALOS_DIR, TalosError, log
+from ..policy import RunLimits
+from ..usage_pause import UsagePauses
 from . import classifier, journal, packet
 from .limits import SESSION_BASH_TIMEOUT_MS
 
@@ -52,17 +55,6 @@ def _at(stamp):
     return moment if moment.tzinfo else moment.astimezone()
 
 
-def command(claude, model, max_turns, max_cost, role_prompt, schema):
-    """The `claude -p` argv of a triage session: Bash with `aga` only, no MCP servers. The prompt goes on stdin."""
-    return [claude, "-p", "--model", model, "--output-format", "json",
-            "--json-schema", json.dumps(schema, separators=(",", ":")),
-            "--append-system-prompt", role_prompt,
-            "--permission-mode", "dontAsk",
-            "--max-turns", str(max_turns), "--max-budget-usd", str(max_cost),
-            "--tools", "Bash", "--allowedTools", f"Bash({AGA}:*)",
-            "--strict-mcp-config"]
-
-
 def run_text(path):
     """(summary, log) of a worker run from its log file: the run's own summary and comment, and Claude's result
     text; the raw tail when the log holds no result."""
@@ -95,6 +87,8 @@ def parse(result):
     result = result or {}
     cost = float(result.get("total_cost_usd") or 0)
     out = result.get("structured_output") or {}
+    if not result.get("is_error") and out.get("outcome") == "blocked":     # an engine's denial (agy denied_actions)
+        return OWNER, str(out.get("summary") or "the session was blocked"), str(out.get("comment") or ""), cost
     if result.get("is_error") or out.get("outcome") not in (RESOLVED, OWNER):
         why = str(result.get("result") or result.get("subtype") or "no answer")[-500:]
         return OWNER, f"the session ended without an answer: {why}", "", cost
@@ -265,15 +259,36 @@ class Triage:
             log(f"#{number} comment failed: {e}", self.agent.name)
 
 
-def launcher(claude, agent_name, settings, workspace, run, env=None):
-    """launch(prompt, model, incident id, issue) for real sessions: claude in the workspace root (where
-    dev-tools/agamemnon/aga is), AGA_INCIDENT naming the incident, the raw output in state/logs (runner.run). The
-    session's Bash cap (SESSION_ENV) overrides any in `env`: it must outlast test-base."""
+def launcher(agent, live, binaries, workspace, run, pauses=None, env=None):
+    """launch(prompt, model, incident id, issue) for real sessions: the agent's engine (`live()` -> its
+    registry.EngineChoice, read again each session; its fallbackEngine while the engine is paused on a usage limit)
+    run in the workspace root (where dev-tools/agamemnon/aga is), AGA_INCIDENT naming the incident, the raw output in
+    state/logs (runner.run). `binaries(engine)` finds the CLI. A usage limit pauses that engine only (`pauses`, a
+    usage_pause.UsagePauses). The session's Bash cap (SESSION_ENV) overrides any in `env`: it must outlast test-base."""
     role = ROLE_PROMPT.read_text(encoding="utf-8")
-    schema = json.loads(OUTCOME_SCHEMA.read_text(encoding="utf-8"))
+    settings = agent.orchestration
+    pauses = pauses or UsagePauses()
 
     def launch(text, model, incident, issue):
-        cmd = command(os.fspath(claude), model, settings.aga_max_turns, settings.aga_max_cost_usd, role, schema)
+        choice = live()
+        name = pauses.pick(choice.engine, choice.fallback)
+        engine = engines.get(name)
+        pause = pauses.of(name)
+        if pause.active:
+            raise TalosError(f"{engine.label} is paused on a usage limit until {pause.until:%Y-%m-%d %H:%M}")
+        if name != engines.DEFAULT and choice.settings.get(name, {}).get("model_default"):
+            model = choice.settings[name]["model_default"]
+        limits = RunLimits(settings.aga_max_turns, settings.aga_max_cost_usd)
+        binary = os.fspath(binaries(engine))
+        cmd = engine.single_command(binary, engine.model(model), limits, role, OUTCOME_SCHEMA, AGA)
         session_env = {**os.environ, **(env or {}), **SESSION_ENV, INCIDENT_ENV: str(incident)}
-        return run(cmd, session_env, agent_name, issue, text, cwd=workspace)
+        raw, log_path = run(cmd, session_env, agent.name, issue, text, cwd=workspace,
+                            launch=engine.single_launch(binary, role, limits))
+        result = engine.result(raw)
+        limited, reset_at = engine.read_limit(result, datetime.now().astimezone())
+        if limited:
+            pause.hit(reset_at)
+        else:
+            pause.succeeded()
+        return result, log_path
     return launch
