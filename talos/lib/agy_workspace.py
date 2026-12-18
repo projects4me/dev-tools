@@ -1,9 +1,10 @@
-"""What an agy run finds in its issue workspace in place of Claude Code's own setup (workspaces._share calls this).
+"""What an agy run finds in its run folder in place of Claude Code's own setup (the engine writes it before each run).
 
 agy reads AGENTS.md (not CLAUDE.md), `.agents/mcp_config.json` (it has no --mcp-config), `.agents/hooks.json`,
 `.agents/skills/<name>/` and `.agents/rules/*.md`. The workspace's Claude auto-memory (memory.py), which Claude runs
 get through `autoMemoryDirectory`, comes as an always-on rule holding its index plus the memory files in
-`.agents/memory/`, read-only: agy writes no lessons back. The files are written into the run folder, next to the repos'
+`.agents/memory/`, read-only: agy writes no lessons back. The agent's tool rules agy can't express (agy_guard.py) go
+in `.agents/talos-guard.json`, which the guard hook reads. The files are written into the run folder, next to the repos'
 worktrees, never into them: the folder's .runs/.gitignore keeps them out of the workspace's git status, and a
 Claude run gets none of them.
 """
@@ -13,7 +14,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import agy_hook
+from . import agy_guard, agy_hook
 
 AGENTS_MD = ("# Agent instructions\n\nThe instructions for this workspace are in CLAUDE.md in this folder; read it "
              "first and follow it. Where it names Claude Code tools or skills, use your own equivalents.\n")
@@ -26,24 +27,31 @@ MEMORY_HEADER = ("---\ntrigger: always_on\n---\n# Workspace memory\n\nLessons le
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.S)
 
 
-def prepare(root, folder, tools, servers, memory_dir=None):
+def prepare(root, folder, tools, servers, memory_dir=None, guard_rules=None):
     """Write the agy files into the run `folder`; `root` is the workspace (its .claude holds the skills and rules),
-    `tools` the runtime copy the guard protects, `servers` the MCP servers (mcp.mcp_servers) and `memory_dir` the
-    workspace's auto-memory folder (memory.folder), None or missing for none."""
+    `tools` the runtime copy the guard protects, `servers` the MCP servers (mcp.mcp_servers), `memory_dir` the
+    workspace's auto-memory folder (memory.folder), None or missing for none, and `guard_rules` the agent's rules
+    for the hook (agy_guard.rules), None for none."""
     root, folder = Path(root), Path(folder)
     (folder / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
     agents = folder / ".agents"
     agents.mkdir(exist_ok=True)
     (agents / "mcp_config.json").write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
-    (agents / "hooks.json").write_text(json.dumps(hooks(tools), indent=2), encoding="utf-8")
+    rules = None
+    if guard_rules is not None:
+        rules = agy_guard.rules_path(folder)
+        agy_guard.write_rules(rules, guard_rules, [folder, root], {"dev-tools": tools})
+    elif agy_guard.rules_path(folder).exists():
+        agy_guard.rules_path(folder).unlink()          # another agent's rules from an earlier run
+    (agents / "hooks.json").write_text(json.dumps(hooks(tools, rules), indent=2), encoding="utf-8")
     copy_skills(root / ".claude" / "skills", agents / "skills")
     write_rules(root / ".claude" / "rules", agents / "rules")
     write_memory(Path(memory_dir) if memory_dir else None, agents)
 
 
-def hooks(tools):
-    """hooks.json: the runtime-copy guard on every tool call."""
-    hook = {"type": "command", "command": agy_hook.command(tools), "timeout": GUARD_TIMEOUT}
+def hooks(tools, rules=None):
+    """hooks.json: the guard on every tool call (the runtime copy, and the agent's `rules` file when given)."""
+    hook = {"type": "command", "command": agy_hook.command(tools, rules=rules), "timeout": GUARD_TIMEOUT}
     return {"talos-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
 
 

@@ -386,7 +386,8 @@ class Dispatcher:
         cmd = engine.command(binary, agent, model, session_id,
                              new_session_id=None if session_id else live_id, limits=limits, mcp=self.mcp,
                              guard=_runtime_copy())
-        launch = engine.launch(binary, agent, limits, session_id)
+        folder = record_runs.folder(self.agent.name, record)
+        launch = engine.launch(binary, agent, limits, session_id, workspace=folder)
         log(f"{record.key} on {model} ({why}; {engine.describe_limits(limits)})", self.agent.name)
         if self.dry_run:
             log(f"{record.key} dry run, not starting {engine.name}: {shlex.join(cmd)}", self.agent.name)
@@ -399,8 +400,9 @@ class Dispatcher:
             run_id = run_log.start(self.agent.name, record.key, 1, model, live_id, bool(session_id), run_log.RECORD,
                                    _iso(started), engine=engine.name)
             try:
+                engine.prepare(folder, agent, self.mcp, _runtime_copy())
                 result, log_path = runner.run(cmd, {**self.tracker.child_env(), **self.agent.env}, self.agent.name,
-                                              record.slug, prompt, cwd=record_runs.folder(self.agent.name, record),
+                                              record.slug, prompt, cwd=folder,
                                               **({"launch": launch} if launch else {}))
             except Exception as e:  # e.g. the Claude binary vanished: close the run and report it failed
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
@@ -554,9 +556,10 @@ class Dispatcher:
             limits = limits._replace(max_turns=step.max_turns)
         guard = self.runner.runtime_guard(_runtime_copy())   # the copy the hook and the post-run check guard
         binary = self.runner.claude_bin(self.binaries(engine))
+        mcp_file = self.runner.mcp_config(self.mcp)
         cmd = engine.command(binary, agent, model, session_id,
                              new_session_id=None if session_id else live_id, limits=limits,
-                             mcp=self.runner.mcp_config(self.mcp),
+                             mcp=mcp_file,
                              memory=self.runner.memory_dir(memory.folder(WORKSPACE)),
                              guard=guard, extra_settings=self.repo_settings.get(repo) if repo else None)
         announced = {}
@@ -565,7 +568,8 @@ class Dispatcher:
             announced["id"] = found
             sessions.update(self.agent.name, number, live_session_id=found)
 
-        launch = engine.launch(binary, agent, limits, session_id, on_session=on_session)
+        folder = self.runner.run_folder(number, repo)
+        launch = engine.launch(binary, agent, limits, session_id, on_session=on_session, workspace=folder)
         mode = why or (f"resume {session_id[:8]}" if session_id else "new session")
         if not session_id:
             mode += f", session {live_id[:8]}"
@@ -594,8 +598,9 @@ class Dispatcher:
                 env = {**self.tracker.child_env(), **self.agent.env}
                 if lease.slot:
                     env["P4M_TEST_SLOT"] = str(lease.slot)        # `ai test` runs gaia suites in this slot
-                result, log_path = self.runner.execute(runner.Job(self.agent.name, number, repo, cmd, env, prompt,
-                                                                  launch))
+                result, log_path = self.runner.execute(runner.Job(
+                    self.agent.name, number, repo, cmd, env, prompt, launch,
+                    prepare=lambda where: engine.prepare(where, agent, mcp_file, guard)))
             except Exception as e:  # e.g. the Claude binary or Docker vanished, or no worktree; close the run, hand off
                 result, log_path = {"is_error": True, "subtype": "talos error", "result": str(e)}, None
         finally:

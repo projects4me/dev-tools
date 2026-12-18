@@ -3,8 +3,10 @@
 agy's hooks fail open: only `{"decision":"deny","reason":...}` on stdout blocks a call, an exit code does not. The
 hook input is camelCase (`toolCall.name`, `toolCall.args`, `cwd`), so this maps agy's tools onto the Claude tool
 names runtime_hook.verdict knows: the file tools check every string argument but the text ones as a path, `run_command` is a Bash
-command. Every other tool, `finish` included, is allowed.
-Run as a script by agy (`python agy_hook.py <runtime copy>`, the hook input on stdin). Standard library only.
+command. With a rules file (agy_guard.py) it also keeps the agent's denied paths and scoped writes. Every other call,
+`finish` included, is allowed.
+Run as a script by agy (`python agy_hook.py <runtime copy> [<rules file>]`, the hook input on stdin). Standard library
+only.
 """
 
 import json
@@ -14,6 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agy_guard  # noqa: E402
 import runtime_hook  # noqa: E402
 
 FILE_TOOLS = ("write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "sed_file",
@@ -22,8 +25,16 @@ CONTENT_KEYS = ("content", "replacement", "instruction", "description")   # argu
 COMMAND_TOOLS = {"run_command": "CommandLine"}
 
 
-def verdict(call, cwd, runtime):
-    """The reason to deny an agy tool call (`toolCall` of the hook input), or None to let it through."""
+def verdict(call, cwd, runtime, rules=None):
+    """The reason to deny an agy tool call (`toolCall` of the hook input), or None to let it through: the runtime
+    copy's guard first, then the agent's `rules` (agy_guard.read_rules), when there are any."""
+    reason = _runtime_verdict(call, cwd, runtime)
+    if reason or rules is None:
+        return reason
+    return agy_guard.verdict(call, cwd, rules)
+
+
+def _runtime_verdict(call, cwd, runtime):
     if not isinstance(call, dict) or not isinstance(call.get("args") or {}, dict):
         return "malformed tool call"
     name, args = call.get("name"), call.get("args") or {}
@@ -39,21 +50,23 @@ def verdict(call, cwd, runtime):
     return None
 
 
-def command(runtime, python=None):
-    """The shell command that runs this hook for the runtime copy at `runtime`."""
+def command(runtime, python=None, rules=None):
+    """The shell command that runs this hook for the runtime copy at `runtime`, with the agent's rules file."""
     script = Path(__file__).resolve()
-    return " ".join(shlex.quote(Path(p).as_posix()) for p in (python or sys.executable, script, runtime))
+    parts = (python or sys.executable, script, runtime) + ((rules,) if rules else ())
+    return " ".join(shlex.quote(Path(p).as_posix()) for p in parts)
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("usage: agy_hook.py <runtime copy>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: agy_hook.py <runtime copy> [<rules file>]", file=sys.stderr)
         return 1
     try:
         data = json.load(sys.stdin)
-        reason = verdict(data.get("toolCall") or {}, data.get("cwd") or os.getcwd(), argv[1])
-    except (ValueError, AttributeError) as error:   # fail closed: an unreadable call is not let through
-        reason = f"agy hook could not read the tool call: {error}"
+        rules = agy_guard.read_rules(argv[2]) if len(argv) == 3 else None
+        reason = verdict(data.get("toolCall") or {}, data.get("cwd") or os.getcwd(), argv[1], rules)
+    except (OSError, ValueError, AttributeError) as error:  # fail closed: an unreadable call or rules file
+        reason = f"agy hook could not read the tool call or its rules: {error}"
     print(json.dumps({"decision": "deny", "reason": reason} if reason else {}))
     return 0
 

@@ -558,8 +558,19 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `talos check` reports agy found and signed in when an agent uses it or `agyBin` is set.
 - **Permissions:** `allowedTools`/`deniedTools` become `--settings` rules: `Bash(<prefix>:*)` → `command(<prefix>)`,
   `mcp__<server>[__<tool>]` → `mcp(<server>/<tool or *>)`, `WebFetch` → `read_url`; Edit/Write (or permission mode
-  `auto`/`acceptEdits`) → `--mode accept-edits`, which lets writes through anywhere. A `deniedTools` entry with no agy
-  rule (e.g. `Edit`, `WebSearch`) fails the run as not ready, because agy would allow it.
+  `auto`/`acceptEdits`, or an allow scoped to paths such as `Edit(<path>)`) → `--mode accept-edits`, which lets
+  writes through anywhere. What agy's rules can't say, the guard hook keeps (`lib/agy_guard.py`, adt-5844):
+  `Read(<glob>)` denials are checked against the path arguments of every file and search tool, and a denied
+  Write/Edit/MultiEdit/NotebookEdit or a scoped allow keeps agy's write tools (`write_to_file`, `generate_image`;
+  `replace_file_content`, `multi_replace_file_content`, `sed_file`; `notebook_edit`, `notebook_execution`) to the
+  allowed paths. With a scoped allow, every write tool not allowed outright may write only its scoped paths or none,
+  and a restricted write that names no path the hook can check is denied. The agent's
+  rules go in `.agents/talos-guard.json`; globs are Claude's (relative to the run folder or the workspace root, `~/`,
+  `**`, a `/**` suffix covering the folder itself). `PowerShell` has no agy tool. Shell commands are not parsed for
+  paths (agy's command rules limit them), and a search over a folder above a denied one can still reach its files.
+  A `deniedTools` entry neither agy nor the hook keeps (e.g. `WebSearch`), or a path or write denial when the run
+  has no folder for the hook (pr4m issues run in the workspace root), fails the run as not ready, because agy would
+  allow it.
   On a Team account agy runs a command only if a named rule matches each program in it (no wildcard works), and a
   run's rules replace the global settings.json ones, so Talos adds a profile (`lib/agy_permissions.py`, built from
   what 1,133 Claude runs used, adt-5842). Every agent gets reads of the workspace and the temp folder (the run
@@ -572,9 +583,11 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   structured outcome; the hand-back names the denied command or file.
 - **Limits of the account:** a quota or rate-limit error (`AGY_ERROR` status `RESOURCE_EXHAUSTED` or a quota/rate
   reason) pauses agy runs like a Claude usage limit pauses Claude runs (see [Engines](#engines)); agy gives no reset time for a business account, so it backs off.
-- **Workspace files** (`lib/agy_workspace.py`, adt-5831): the run folder gets `AGENTS.md` (pointing at CLAUDE.md),
-  `.agents/mcp_config.json` (the MCP servers), `.agents/hooks.json` (the runtime-copy guard), the skills copied into
-  `.agents/skills/` (agy doesn't follow a link) and the rules translated into `.agents/rules/`.
+- **Workspace files** (`lib/agy_workspace.py`, adt-5831): before each run (`AntigravityEngine.prepare`, through
+  `runner.Job.prepare` once the issue's workspace exists; a record run's folder too) the run folder gets `AGENTS.md`
+  (pointing at CLAUDE.md), `.agents/mcp_config.json` (the agent's MCP servers), `.agents/hooks.json` (the guard: the
+  runtime copy and the agent's rules), the skills copied into `.agents/skills/` (agy doesn't follow a link) and the
+  rules translated into `.agents/rules/`. Until adt-5844 nothing wrote them, so earlier agy runs had none of these.
 - **Memory** (adt-5838): the workspace's auto-memory (see above) comes as the always-on rule
   `.agents/rules/talos-memory.md` holding `MEMORY.md` (cut at a whole line at agy's 24 KB rule limit) and the memory
   files copied into `.agents/memory/`, both replaced on every run. Read-only: agy writes no lessons back, and a
@@ -1111,7 +1124,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
 | `lib/agy_permissions.py` | agy's permission profile (programs, git, docker, project-tool path forms, reads) and the denied command or file of a blocked run; `lib/permission_inventory.py` reads the Claude transcripts behind it (`talos permissions`) |
-| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules, memory); `lib/agy_hook.py` is the guard as an agy hook |
+| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules, memory); `lib/agy_hook.py` is the guard as an agy hook, `lib/agy_guard.py` the agent's path and write rules it keeps |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
 | `lib/tracker.py` | Gaia as one agent, through the `gaia-mcp` client |

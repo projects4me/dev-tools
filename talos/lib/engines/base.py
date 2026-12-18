@@ -34,9 +34,15 @@ class Engine:
         """The run's limits as the dispatcher's log line says them."""
         return limits.describe()
 
-    def launch(self, binary, agent, limits, session_id=None, on_session=None):
+    def prepare(self, folder, agent, mcp=None, runtime=None):
+        """Write what this CLI reads from the run `folder` before a run (`mcp`: the agent's MCP config file,
+        `runtime`: the runtime copy the guard protects); Claude Code needs nothing there."""
+        return None
+
+    def launch(self, binary, agent, limits, session_id=None, on_session=None, workspace=None):
         """How runner.run starts and reads this CLI (a runner.Launch), or None for claude -p's way. `on_session(id)`
-        is called once the run's session id is known, for a CLI that can't be given one up front."""
+        is called once the run's session id is known, for a CLI that can't be given one up front; `workspace` is the
+        run folder (prepare), None when the run has none."""
         return None
 
     def check(self, binary):

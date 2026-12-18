@@ -189,7 +189,9 @@ class Launch:
 class Job:
     """One Claude run: the `claude -p` argv (build_command), its environment (this process's, the agent's GAIA_*
     sign-in, agent.json env and the test slot), the prompt and the issue and repo it is for; `launch` is the engine's
-    Launch (None = claude -p's way)."""
+    Launch (None = claude -p's way) and `prepare(folder)` writes what the engine reads from the issue's workspace,
+    once it exists and just before the run (None = nothing). Only LocalRunner runs a Launch or prepare: the engines
+    that need them run on this machine only (Engine.local_only, checked when the agent loads)."""
     agent_name: str
     issue: int
     repo: str
@@ -197,6 +199,7 @@ class Job:
     env: dict
     prompt: str
     launch: Optional[Launch] = None
+    prepare: Optional[Callable] = None
 
 
 class Runner:
@@ -224,6 +227,11 @@ class Runner:
         run has none on this machine. Raises workspaces.BranchCheckedOut when the branch is held elsewhere."""
         return None
 
+    def run_folder(self, issue, repo):
+        """The folder a run's engine files go in (Job.prepare), whether or not it exists yet; None when the run has
+        none (it runs in the workspace root, or not on this machine)."""
+        return None
+
     def execute(self, job):
         raise NotImplementedError
 
@@ -234,8 +242,14 @@ class LocalRunner(Runner):
     def prepare(self, issue, repo):
         return self.workspace(issue, repo)[0] if workspaces.applies(repo) else None
 
+    def run_folder(self, issue, repo):
+        return workspaces.path(WORKSPACE, issue) if repo and workspaces.applies(repo) else None
+
     def execute(self, job):
         cwd, env = self.workspace(job.issue, job.repo)
+        folder = self.run_folder(job.issue, job.repo)       # the workspace root (pr4m issues) gets no run files
+        if job.prepare and folder:
+            job.prepare(folder)
         if job.launch:
             return run(job.cmd, {**job.env, **env}, job.agent_name, job.issue, job.prompt, cwd=cwd, launch=job.launch)
         return run(job.cmd, {**job.env, **env}, job.agent_name, job.issue, job.prompt, cwd=cwd)

@@ -9,7 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import workspaces  # noqa: E402
+from lib import engines, workspaces  # noqa: E402
+from test_policy import make_agent  # noqa: E402
 
 
 def git(cwd, *args):
@@ -68,8 +69,9 @@ class WorkspacesTest(unittest.TestCase):
         self.assertEqual(workspaces.env(folder), {"P4M_WORKSPACE": str(folder)})
 
     def test_agy_run_gets_agy_files_outside_the_repos_git_status(self):
-        folder = workspaces.ensure(self.root, self.tools, 1, "gaia", agy_servers={"gaia": {}})
-        for name in ("AGENTS.md", ".agents/mcp_config.json", ".agents/hooks.json"):
+        folder = self.ensure(1)
+        engines.get("agy").prepare(folder, make_agent(denied_tools=["Read(**/*.env)"]), None, self.tools)
+        for name in ("AGENTS.md", ".agents/mcp_config.json", ".agents/hooks.json", ".agents/talos-guard.json"):
             self.assertTrue((folder / name).is_file(), name)
         self.assertEqual(git(folder / "gaia", "status", "--porcelain"), "")
 
