@@ -558,6 +558,14 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   folders), and the guard's `dev-tools/` names what the folder's `dev-tools` link is. `talos idea-replay` runs in
   its own folder (`<agent>-replay-<replay dir>`), removed afterwards, so it never rewrites the files of a live
   turn of the same idea. Idea folders are not garbage-collected yet (`workspace_gc` removes only `issue-N`).
+  agy cancels a command no rule names and, headless, ends the turn there (`denied_actions`; a guard-hook denial,
+  by contrast, goes back to the model). So the first message lists the commands the agent may run
+  (`commands_note`; none for an agent with plain `Bash`, or a bare run), and a turn cut off by a refusal is resumed
+  in the same conversation with a note naming what was refused (`agy_permissions.denied_steps`, subagents' steps
+  too) and what may run, at most twice (`Engine.refused`/`denied_retry`, `Conversation._resume_denied`, adt-5853).
+  A reply that already holds a plan or screens isn't resumed, and an empty resumed reply keeps the earlier text.
+  Still cut off: no text posts an error saying what was refused (not "(no reply)"); text posts with a note that it
+  may be unfinished. The plan- and memory-fix rounds are not resumed.
 - **Model:** a `gemini-*` model setting is passed as it is; a Claude model name (a run switched with `--engine`)
   becomes `gemini-4-neon-high`, agy's default.
 - **Session:** `--conversation <id>` resumes. A new conversation's id comes in the stream's `init` event and is stored

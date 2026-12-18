@@ -559,6 +559,10 @@ class FakeLauncher:
         self.calls.append((prompt, session_id))
         self.bare = bare
         reply = self.replies.pop(0)
+        if isinstance(reply, dict):        # a turn agy ended on a refused tool: no reply, what it refused
+            session = session_id or "sess-1"
+            return FakeRun([{"type": "result", "text": "", "session_id": session, "cost": None, "is_error": False,
+                             "subtype": "success", **reply}])
         messages = reply if isinstance(reply, list) else [reply]
         text = messages[-1]
         session = session_id or "sess-1"
@@ -650,6 +654,64 @@ class FlowFixture(TempDb):
 
     def replies(self):
         return [m for m in self.client.messages if m["role"] != "user"]
+
+
+class DeniedToolFlowTest(FlowFixture):
+    """adt-5853: agy, headless, ends a turn with no reply when it refuses a command no rule names."""
+    REFUSED = {"denied": ["Bash"], "refused_steps": ["run_command: ls -la prometheus/docs/ui/"]}
+
+    def setUp(self):
+        super().setUp()
+        self.launcher.engine = engines.get("agy")
+
+    def test_the_turn_is_resumed_with_the_commands_the_agent_may_run(self):
+        self.turn("Login animation", self.REFUSED, "Here is the plan.")
+        (_, first_session), (note, session) = self.launcher.calls
+        self.assertEqual(session, "sess-1")                   # the same conversation, resumed
+        self.assertIn("agy refused run_command: ls -la prometheus/docs/ui/", note)
+        self.assertIn("list_dir", note)
+        self.assertEqual([(m["role"], m["body"]) for m in self.replies()], [("agent", "Here is the plan.")])
+
+    def test_still_refused_after_the_reminders_posts_an_error_not_no_reply(self):
+        self.turn("Login animation", self.REFUSED, self.REFUSED, self.REFUSED)
+        self.assertEqual(len(self.launcher.calls), 3)
+        [reply] = self.replies()
+        self.assertEqual(reply["role"], "error")
+        self.assertIn("ended without a reply: agy refused run_command: ls -la prometheus/docs/ui/", reply["body"])
+        self.assertNotIn("(no reply)", reply["body"])
+
+    def test_a_refusal_after_some_text_is_resumed_too(self):
+        # live: a subagent's refused `ls` ended the turn after "I've delegated ...; waiting for its findings."
+        self.turn("Login animation", {**self.REFUSED, "text": "Delegated; waiting."}, "The summary.")
+        self.assertEqual(len(self.launcher.calls), 2)
+        self.assertEqual([m["body"] for m in self.replies()], ["The summary."])
+
+    def test_text_still_cut_off_after_the_reminders_is_posted_with_a_note(self):
+        cut = {**self.REFUSED, "text": "Partly done."}
+        self.turn("Login animation", cut, cut, cut)
+        [reply] = self.replies()
+        self.assertEqual(reply["role"], "agent")
+        self.assertTrue(reply["body"].startswith("Partly done."))
+        self.assertIn("may be unfinished: agy refused run_command: ls", reply["body"])
+
+    def test_an_empty_resume_keeps_the_earlier_text(self):
+        self.turn("Login animation", {**self.REFUSED, "text": "The answer."}, {**self.REFUSED}, {**self.REFUSED})
+        [reply] = self.replies()
+        self.assertEqual(reply["role"], "agent")
+        self.assertTrue(reply["body"].startswith("The answer."))
+
+    def test_a_cut_off_reply_that_holds_a_plan_is_posted_not_resumed(self):
+        self.turn("Login animation", {**self.REFUSED, "text": "Plan:\n" + block(issue("api"))})
+        self.assertEqual(len(self.launcher.calls), 1)
+        [reply] = self.replies()
+        self.assertEqual(reply["plan_id"], self.client.plans[0]["id"])
+        self.assertIn("may be unfinished", reply["body"])
+
+    def test_claude_is_never_resumed_for_an_empty_reply(self):
+        self.launcher.engine = engines.get()
+        self.turn("Login animation", self.REFUSED)
+        self.assertEqual(len(self.launcher.calls), 1)
+        self.assertEqual(self.replies()[0]["body"], "(no reply)")
 
 
 class IdeasFlowTest(FlowFixture):

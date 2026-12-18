@@ -17,6 +17,7 @@ FIX_PLAN = ("The nestor-plan block in your last reply could not be used: {error}
             "nestor-plan block (your answer and screens were kept).")
 FIX_MEMORY = ("The agent-memory block in your last reply could not be used: {error}. Reply with only the corrected "
               "agent-memory block.")
+DENIED_RESUMES = 2           # times a turn the CLI ended on a refused tool is resumed (Engine.denied_retry)
 FLUSH_SECONDS = 0.3          # text is published in small batches, not per token
 
 
@@ -121,6 +122,13 @@ class Conversation:
         plan gets one correction round (asking only for the plan block). True if it answered; either way a reply or
         an error has been posted."""
         result, steps, session, cost = self._run(idea, prompt, session_id, session_cost, on_run)
+        result, steps, session, cost = self._resume_denied(idea, result, steps, session, session_cost, cost, on_run)
+        cut = None if result["is_error"] else self.launcher.engine.refused(result)
+        if cut and not (result.get("text") or "").strip():
+            self.client.post(idea["id"], "error", f"The agent's turn ended without a reply: {cut}", steps=steps,
+                             cost=cost)
+            log(f"idea #{idea['id']}: ended on a refused tool", self.agent.name)
+            return False
         if result["is_error"]:
             self.client.post(idea["id"], "error", self._error_text(result), steps=steps, cost=cost)
             log(f"idea #{idea['id']}: {result.get('subtype')}", self.agent.name)
@@ -128,6 +136,8 @@ class Conversation:
         text, raw = plans.extract(reply_text(result))
         text, designed, problems = screens.extract(text)
         text, memory_raw = agent_memory.extract(text)
+        if cut:
+            problems.append(f"This reply may be unfinished: {cut}")
         screen_refs, rendered, failed = self._render(idea, designed, problems)
         plan_id = None
         if raw is not None:
@@ -258,6 +268,23 @@ class Conversation:
             state.update(self.agent.name, idea["id"], session_id=session, session_cost_usd=result["cost"],
                          last_ended_at=datetime.now().astimezone().isoformat(timespec="seconds"))
         return session, cost
+
+    def _resume_denied(self, idea, result, steps, session, session_cost, cost, on_run):
+        """Resume a turn the CLI cut off on a tool it refused (agy, headless, can't ask and stops), telling the agent
+        what it may run; at most DENIED_RESUMES times. Not when the reply already holds a plan or screens (it is
+        posted with a note). An empty resumed reply keeps the earlier one. -> (result, steps, session, cost)"""
+        for _ in range(DENIED_RESUMES):
+            note = None if result["is_error"] else self.launcher.engine.denied_retry(self.agent, result)
+            answer = reply_text(result)
+            if not note or not session or plans.BLOCK.search(answer) or screens.BLOCK.search(answer):
+                break
+            self.progress.publish(idea, {"phase": "step", "text": "A tool was refused; resuming the turn"})
+            more, more_steps, session, more_cost = self._run(idea, note, session, result.get("cost") or session_cost,
+                                                              on_run)
+            if not more["is_error"] and not (more.get("text") or "").strip():
+                more = dict(more, text=result.get("text") or "", said=(result.get("said") or []) + more["said"])
+            result, steps, cost = more, steps + more_steps, cost + more_cost
+        return result, steps, session, cost
 
     def _memory_block(self, idea, raw, result, session, steps, cost, on_run):
         """The valid memory block of the reply, or None. An invalid one gets one correction round; a failed or

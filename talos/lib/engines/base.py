@@ -63,9 +63,18 @@ class Engine:
         """A fresh line parser for one streamed run (a CLI whose events need state across lines keeps it in one)."""
         return self.stream_events
 
-    def stream_stdin(self, prompt, system_prompt, resuming):
+    def stream_stdin(self, prompt, system_prompt, resuming, agent=None):
         """What goes on stdin of a streamed run (`resuming` = it continues a session)."""
         return prompt
+
+    def refused(self, result):
+        """What a streamed run's result says the CLI refused, cutting the turn off, worded for the engineer and the
+        agent; None when it didn't (Claude hands a refusal back to the model, which carries on)."""
+        return None
+
+    def denied_retry(self, agent, result):
+        """The message that resumes a turn refused() cut off, or None."""
+        return None
 
     def result(self, raw):
         """The run's result as the dict policy.read_outcome reads, from what the runner returned (None stays None)."""

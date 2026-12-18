@@ -285,6 +285,20 @@ class LauncherEngineTest(unittest.TestCase):
         self.assertEqual(made["binary"], "/bin/agy")
         self.assertIsInstance(made["engine"], engines.AntigravityEngine)
 
+    def test_an_agy_turn_is_told_its_commands_but_a_bare_run_is_not(self):
+        # adt-5853: the first message lists the commands agy lets the agent run; a bare run has no tools
+        agent = make_agent(allowed_tools=["Bash(dev-tools/ai/ai kb:*)"])
+        engine = engines.get("agy")
+        stdins = []
+        with mock.patch.object(stream, "Run", lambda cmd, stdin, *a, **k: stdins.append(stdin)), \
+                mock.patch.object(stream.run_folder, "for_turn", lambda *a: None), \
+                mock.patch.object(engine, "stream_command", lambda *a, **k: ["agy"]):
+            launcher = stream.Launcher(Path("/bin/agy"), agent, {}, engine=engine)
+            launcher.start("hi", "m", "role")
+            launcher.start("hi", "m", "role", bare=True)
+        self.assertIn("only these run here: `dev-tools/ai/ai kb`", stdins[0])
+        self.assertNotIn("only these run here", stdins[1])
+
     def test_without_an_engine_it_streams_claude(self):
         launcher = stream.Launcher("claude", make_agent(), {})
         self.assertIsInstance(launcher.engine, engines.ClaudeEngine)
