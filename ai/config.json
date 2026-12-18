@@ -1,5 +1,6 @@
 {
   "reviewer": "",
+  "designReviewEngine": "claude",
   "agentLogin": "agent-odysseus",
   "mergerLogin": "agent-agamemnon",
   "timezoneLabel": "",
