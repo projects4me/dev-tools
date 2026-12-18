@@ -1,15 +1,18 @@
 """`ai design-review`: run the design-reviewer agent headless on a repo's change and record its verdict for the
-exact tree it reviewed (reviewrecord), which `ai ship` turns into the PR body's design-review line.
+exact tree it reviewed (reviewrecord), which `ai ship` turns into the PR body's design-review line. The engine is
+Claude (`claude -p`, headless.py) or, with `--engine agy`, Antigravity (`agy -p`, agyreview.py, adt-5850): same
+agent instructions, same diff on stdin, read-only either way.
 """
 
 import os
 import re
 import subprocess
 
-from . import headless, results, reviewrecord
+from . import agyreview, headless, results, reviewrecord
 from .common import WORKSPACE, AiError, base_branch, git, repo_dir, run_workspace, say
 
 AGENT = "design-reviewer"
+ENGINES = ("claude", "agy")
 TOOLS = "Read,Grep,Glob"
 MAX_TURNS = 40
 TIMEOUT_SECONDS = 1200
@@ -53,21 +56,30 @@ def change(repo):
     return base, diff, untracked
 
 
-def cmd_design_review(args):
-    """Review the repo's change headless, record the verdict for the tree and print the report."""
-    repo = args.repo
-    started = results.tree_fingerprint(repo)
-    base, diff, untracked = change(repo)
+def review(engine, repo, base, diff, untracked):
+    """The design-reviewer's report on `engine`. agy runs in a scratch folder, so it gets the repo's absolute path,
+    and not the agent's `model`, which names a Claude model: agy uses its own default."""
     model, instructions = parse_agent(agent_file().read_text(encoding="utf-8"))
     cwd = run_workspace() or WORKSPACE
+    if engine == "agy":
+        return agyreview.ask(review_prompt(repo, repo_dir(repo), base, diff, untracked), instructions, cwd,
+                             TIMEOUT_SECONDS)
+    return headless.ask(review_prompt(repo, os.path.relpath(repo_dir(repo), cwd), base, diff, untracked),
+                        instructions, cwd, TOOLS, MAX_TURNS, TIMEOUT_SECONDS, model)
+
+
+def cmd_design_review(args):
+    """Review the repo's change headless, record the verdict for the tree and print the report."""
+    repo, engine = args.repo, args.engine
+    started = results.tree_fingerprint(repo)
+    base, diff, untracked = change(repo)
     try:
-        report = headless.ask(review_prompt(repo, os.path.relpath(repo_dir(repo), cwd), base, diff, untracked),
-                              instructions, cwd, TOOLS, MAX_TURNS, TIMEOUT_SECONDS, model)
+        report = review(engine, repo, base, diff, untracked)
     except subprocess.TimeoutExpired:
         raise AiError(f"{AGENT} gave no report within {TIMEOUT_SECONDS // 60} minutes; nothing recorded")
     found = reviewrecord.verdict(report)
     stale = results.changed_since(repo, started)
-    reviewrecord.record(repo, started, found, report, stale=stale)
+    reviewrecord.record(repo, started, found, report, stale=stale, engine=engine)
     say(report)
-    say(f"\ndesign review: {reviewrecord.describe(dict(found, stale=stale))} (recorded for this tree)")
+    say(f"\ndesign review ({engine}): {reviewrecord.describe(dict(found, stale=stale))} (recorded for this tree)")
     return 0 if found["clean"] and not stale else 1

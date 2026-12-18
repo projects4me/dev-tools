@@ -89,8 +89,17 @@ class RegistryTest(unittest.TestCase):
         agy = registry.on_engine(agent, "agy")
         self.assertIn("{handoff}", agy.ship_prompt)
         self.assertNotEqual(agy.ship_prompt, agent.ship_prompt)
-        self.assertIn("Skip `ai design-review`", agy.ship_prompt)
         self.assertEqual(registry.on_engine(agent, "claude").ship_prompt, agent.ship_prompt)
+
+    def test_the_agy_ship_prompt_reviews_with_agys_subagents_and_engine(self):
+        """agy has subagents (the workspace's reviewers, agy_workspace) and its own design review (adt-5850)."""
+        for path in (ODYSSEUS / "agent.json", SHIPPED_TEMPLATE):
+            prompt = json.loads(path.read_text(encoding="utf-8"))["engines"]["agy"]["shipPrompt"]
+            for words in ("invoke_subagent", "TypeName `design-reviewer`", "TypeName `correctness-reviewer`",
+                          "dev-tools/ai/ai design-review {repo} --engine agy", "--defer-handoff", "pr_opened"):
+                self.assertIn(words, prompt, path)
+            for words in ("no subagents", "Skip `ai design-review`", "inline"):
+                self.assertNotIn(words, prompt, path)
 
     def test_an_engine_ship_prompt_needs_the_handoff(self):
         self.overlay(engines={"agy": {"shipPrompt": "ship it"}})
