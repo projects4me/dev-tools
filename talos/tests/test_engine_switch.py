@@ -270,6 +270,7 @@ class DispatcherEngineSwitchTest(unittest.TestCase):
         self.assertIsNone(self.engines["agy"].calls[0][3])
         self.assertIn("A previous claude session worked on this, but this run is on agy", self.prompts[0])
         self.assertEqual(record_runs.session("odysseus", record)["engine"], "agy")
+        self.assertEqual(run_log.recent(1)[0]["session_id"], "fake-s")
 
     def test_talos_dispatch_engine_switches_one_run(self):
         self.worked_on_claude()
