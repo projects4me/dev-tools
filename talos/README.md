@@ -602,6 +602,13 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `.agents/rules/talos-memory.md` holding `MEMORY.md` (cut at a whole line at agy's 24 KB rule limit) and the memory
   files copied into `.agents/memory/`, both replaced on every run. Read-only: agy writes no lessons back, and a
   workspace without `MEMORY.md` gets neither.
+- **Reading rule** (adt-5847): every agy run also gets the always-on rule `.agents/rules/talos-reading.md`, from
+  `talos/agy/reading.md` in the running copy: search first (`git grep -n`, `grep -rn` with excludes) and read
+  ranges (`read_file` `StartLine`/`EndLine`), never a generated or large file whole (translations, lockfiles,
+  `graph.json`, `docs/generated/`), batch independent calls, check a path before opening it, and read CLAUDE.md and
+  a skill once per run. Measured on 18 agy runs: 475 of 589 reads had no range, Prometheus' 4,714-line
+  `translations/en-us.json` was read whole 13 times, and about 41 tool calls came before the first edit (Claude: 7).
+  Claude runs don't get it.
 - Not yet: a per-run `HOME`, and the `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
