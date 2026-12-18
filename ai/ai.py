@@ -148,8 +148,9 @@ def build_parser():
              "ai ship writes the design-review line from it (advisory: the merge gate doesn't read it; exit 0 clean, "
              "1 not)")
     sp.add_argument("repo", choices=repos)
-    sp.add_argument("--engine", choices=designreview.ENGINES, default=designreview.ENGINES[0],
-                    help="who reviews: Claude Code (claude -p, the default) or Antigravity (agy -p, read-only)")
+    sp.add_argument("--engine", choices=designreview.ENGINES, default=None,
+                    help="who reviews: Claude Code (claude -p) or Antigravity (agy -p, read-only); default: "
+                         "designReviewEngine in config.local.json, else claude")
 
     sp = add("mergecheck", mergegate.cmd_mergecheck, "the merge gate for an agent PR's head commit: "
              "CI green, tests recorded, mergeable, "

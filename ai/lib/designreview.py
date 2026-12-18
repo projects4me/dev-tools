@@ -9,13 +9,23 @@ import re
 import subprocess
 
 from . import agyreview, headless, results, reviewrecord
-from .common import WORKSPACE, AiError, base_branch, git, repo_dir, run_workspace, say
+from .common import WORKSPACE, AiError, base_branch, config, git, repo_dir, run_workspace, say
 
 AGENT = "design-reviewer"
 ENGINES = ("claude", "agy")
 TOOLS = "Read,Grep,Glob"
 MAX_TURNS = 40
 TIMEOUT_SECONDS = 1200
+
+
+def default_engine():
+    """The engine `design-reviewer` runs on without --engine: `designReviewEngine` in config(.local).json, else Claude."""
+    engine = config().get("designReviewEngine") or ENGINES[0]
+    if isinstance(engine, str):
+        engine = engine.strip().lower()
+    if engine not in ENGINES:
+        raise AiError(f"designReviewEngine {engine!r} in config.json / config.local.json is not one of {', '.join(ENGINES)}")
+    return engine
 
 
 def agent_file():
@@ -70,7 +80,8 @@ def review(engine, repo, base, diff, untracked):
 
 def cmd_design_review(args):
     """Review the repo's change headless, record the verdict for the tree and print the report."""
-    repo, engine = args.repo, args.engine
+    repo = args.repo
+    engine = args.engine or default_engine()
     started = results.tree_fingerprint(repo)
     base, diff, untracked = change(repo)
     try:
