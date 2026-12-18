@@ -25,6 +25,10 @@ _JS_DECL = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+\w+"
                       r"|^\s*\w+\s*:\s*(?:attr|belongsTo|hasMany)\(")
 _FEATURE_DECL = re.compile(r"^\s*(?:Feature|Scenario(?: Outline)?|Background):")
 _SKIP_WORDS = {"null", "true", "false", "none", "status", "test", "id"}
+# Lines for the file sections: the issue text decides how many files there are, and Talos puts the whole pack into
+# every fresh session's prompt. With the header, links (10 per group) and, for Gaia, its own capped section
+# (gaiaPackLines), a pack stays a few hundred lines. The notice naming the files left out, printed after them, is extra.
+FILE_LINES = 200
 
 
 def _candidates(text):
@@ -109,6 +113,38 @@ def api_cases(repo, endpoint):
     return out
 
 
+def file_section(repo, f, why):
+    """The lines printed for one resolved file: its outline, related tests and recent commits."""
+    lines = ["", f"== {f}  ({why})"] + [f"  {line}" for line in outline(repo_dir(repo) / f)]
+    tests = related_tests(repo, f)
+    if tests:
+        lines.append("  tests: " + ", ".join(tests))
+    log = git(repo, "log", "--oneline", "-3", "--", f, check=False)
+    if log:
+        lines.append("  recent: " + " | ".join(log.splitlines()))
+    return lines
+
+
+def by_relevance(found):
+    """(file, why) pairs, the files the issue names by path first, then by class, then by endpoint; by name within."""
+    rank = {"named": 0, "class": 1, "endpoint": 2}
+    return sorted(found.items(), key=lambda item: (rank[item[1].split()[0]], item[0]))
+
+
+def within_cap(sections, cap=FILE_LINES):
+    """The sections ((file, lines), in order) that fit in `cap` lines, then one line naming the files left out."""
+    out, left, over = [], cap, []
+    for f, lines in sections:
+        if len(lines) <= left:
+            out += lines
+            left -= len(lines)
+        else:
+            over.append(f)
+    if over:
+        out += ["", f"over the {cap}-line cap, not outlined: " + ", ".join(over)]
+    return out
+
+
 def cmd_context(args):
     issue = tracker_call("get_issue", issue_number=args.issue)
     repo = args.repo or next((r for r, p in PROJECT_FOR_REPO.items() if p == issue["project"]), "gaia")
@@ -127,16 +163,8 @@ def cmd_context(args):
 
     if not found:
         say("\nno files resolved from the issue text; search with Grep for its key terms")
-    for f, why in sorted(found.items()):
-        say(f"\n== {f}  ({why})")
-        for line in outline(repo_dir(repo) / f):
-            say(f"  {line}")
-        tests = related_tests(repo, f)
-        if tests:
-            say("  tests: " + ", ".join(tests))
-        log = git(repo, "log", "--oneline", "-3", "--", f, check=False)
-        if log:
-            say("  recent: " + " | ".join(log.splitlines()))
+    for line in within_cap([(f, file_section(repo, f, why)) for f, why in by_relevance(found)]):
+        say(line)
     for e in sorted(endpoints):
         cases = api_cases(repo, e)
         for catalog, ids in cases.items():

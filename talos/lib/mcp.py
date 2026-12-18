@@ -1,5 +1,5 @@
 """The MCP config Talos gives its agents: the gaia server and, when configured, the mnemosyne bridge, both from the
-copy Talos runs from."""
+copy Talos runs from; and the code search server agy runs get on top (search_server)."""
 
 import json
 import sys
@@ -8,6 +8,9 @@ from .config import DEV_TOOLS, GAIA_MCP, env_value
 
 MNEMOSYNE_MCP = DEV_TOOLS / "mnemosyne-mcp"
 MNEMOSYNE_KEYS = ("MNEMOSYNE_URL", "MNEMOSYNE_CA_FILE")
+SEARCH_MCP = DEV_TOOLS / "search-mcp"
+SEARCH = "search"       # the search server's name in an agy run's MCP config and permission rules
+SEARCH_RULE = f"mcp({SEARCH}/*)"
 
 
 def mnemosyne_settings(gaia_env=None, env=None):
@@ -29,6 +32,12 @@ def mcp_servers(gaia_env=None, env=None):
         servers["mnemosyne"] = {"type": "stdio", "command": sys.executable,
                                 "args": [str(MNEMOSYNE_MCP / "server.py")], "env": settings}
     return servers
+
+
+def search_server(folder):
+    """The read-only code search server (search-mcp) for an agy run in `folder`: agy has no search tool of its own
+    (Claude runs have Grep and Read). Its tools are allowed by SEARCH_RULE."""
+    return {"type": "stdio", "command": sys.executable, "args": [str(SEARCH_MCP / "server.py"), str(folder)]}
 
 
 def mcp_config(path, gaia_env=None, env=None):

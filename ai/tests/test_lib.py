@@ -153,6 +153,26 @@ class OutlineTest(unittest.TestCase):
         self.assertEqual(endpoints, {"setting"})
 
 
+class WithinCapTest(unittest.TestCase):
+    def test_files_named_by_path_come_before_classes_and_endpoints(self):
+        found = {"a/Z.php": "endpoint /api/v1/z", "a/B.php": "class B", "z/main.js": "named", "a/aux.js": "named"}
+        self.assertEqual([f for f, _ in context.by_relevance(found)], ["a/aux.js", "z/main.js", "a/B.php", "a/Z.php"])
+
+    def test_sections_that_fit_are_kept_in_order(self):
+        sections = [("a", ["", "== a"]), ("b", ["", "== b"])]
+        self.assertEqual(context.within_cap(sections, cap=4), ["", "== a", "", "== b"])
+
+    def test_sections_over_the_cap_are_named_and_a_later_small_one_still_fits(self):
+        sections = [("a", ["x"] * 3), ("big", ["y"] * 5), ("c", ["z"])]
+        self.assertEqual(context.within_cap(sections, cap=4),
+                         ["x", "x", "x", "z", "", "over the 4-line cap, not outlined: big"])
+
+    def test_the_default_cap_bounds_a_wordy_issue(self):
+        out = context.within_cap([(f"f{i}", ["l"] * 10) for i in range(100)])
+        self.assertEqual(len(out), context.FILE_LINES + 2)
+        self.assertTrue(out[-1].startswith(f"over the {context.FILE_LINES}-line cap, not outlined: f20, f21"))
+
+
 class JudgeTest(unittest.TestCase):
     def r(self, **kw):
         base = dict(suite="api", summary="api: x", failures=[], rc=0, failed_count=0, ran=5)

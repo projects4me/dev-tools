@@ -156,7 +156,7 @@ def render_prompt(action, issue, repo, catch_up=False, reviewer="your reviewer")
 
 
 def with_pack(prompt, pack):
-    """The prompt followed by the Gaia context pack (data, not instructions); unchanged without one."""
+    """The prompt followed by the issue's context pack (data, not instructions); unchanged without one."""
     if not pack.strip():
         return prompt
     intro = ("Context pack from `dev-tools/ai/ai context` (generated from the repo, so you needn't look these "
