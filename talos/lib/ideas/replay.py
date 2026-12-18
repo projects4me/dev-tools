@@ -120,9 +120,10 @@ def replay(agent, cfg, claude, idea_id, upto=None, keep_map=False):
         agent = replay_agent(agent, map_copy)
         tracker = Tracker(agent)
         client = ReplayClient(GaiaIdeasClient(tracker, tracker.user_id(), agent.display_name), upto)
-        launcher = Launcher(claude, agent, tracker.child_env(),
+        engine = engines.for_agent(agent)
+        launcher = Launcher(engines.Binaries(cfg, claude)(engine), agent, tracker.child_env(),
                             mcp=mcp_config(out / "mcp.json", agent.gaia_env, agent.env),
-                            engine=engines.for_agent(agent), folder_label=folder_label)
+                            engine=engine, folder_label=folder_label)
         conversation = ReplayConversation(agent, client, NoProgress(), launcher, _NoKb(), tracker.project_codes,
                                           map_copy, milestones=tracker.milestones, project_ids=tracker.project_ids,
                                           renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,

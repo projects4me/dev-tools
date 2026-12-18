@@ -260,6 +260,31 @@ class LauncherEngineTest(unittest.TestCase):
                             folder_label="nestor-replay-x").start("hi", "m", "sys", label="nestor-idea7")
             self.assertEqual(started["cwd"], root / ".runs" / "ideas" / "nestor-replay-x")   # beside the live turn
 
+    def test_an_agy_ideas_agent_streams_with_the_agy_binary(self):
+        # adt-5851: Nestor on agy crashed with "unknown option '-='", agy's argv run by the claude binary
+        from lib.ideas import setup
+        made = {}
+        tracker = mock.Mock(**{"child_env.return_value": {}})
+        agent = types.SimpleNamespace(name="nestor", env={}, gaia_env="x.env", engine="agy", extra={},
+                                      gaia_agent_id=None, display_name="Agent Nestor", reviewer_name="R")
+
+        def fake_launcher(binary, *a, **k):
+            made["binary"], made["engine"] = binary, k["engine"]
+            return mock.Mock()
+        patches = [mock.patch.object(setup, name, mock.Mock()) for name in
+                   ("Tracker", "KbSync", "sync_as", "MemoryStore", "Consolidator", "Conversation", "Approval",
+                    "IdeaWorker", "Renderer", "knowledge_map", "mcp_config")]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        setup.Tracker.return_value = tracker
+        with mock.patch.object(setup, "_gaia_parts", lambda *a: (None, None, None, lambda worker: None)), \
+                mock.patch.object(setup, "Launcher", fake_launcher), \
+                mock.patch.object(engines.AntigravityEngine, "locate", lambda self, configured=None: "/bin/agy"):
+            setup.start(agent, {}, "/bin/claude")
+        self.assertEqual(made["binary"], "/bin/agy")
+        self.assertIsInstance(made["engine"], engines.AntigravityEngine)
+
     def test_without_an_engine_it_streams_claude(self):
         launcher = stream.Launcher("claude", make_agent(), {})
         self.assertIsInstance(launcher.engine, engines.ClaudeEngine)
