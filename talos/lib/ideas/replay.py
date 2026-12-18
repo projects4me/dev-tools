@@ -11,10 +11,10 @@ from datetime import datetime
 
 from .. import engines
 from .. import runs as run_log
-from ..config import STATE_DIR, TalosError
+from ..config import STATE_DIR, WORKSPACE, TalosError
 from ..mcp import mcp_config
 from ..tracker import Tracker
-from . import setup
+from . import run_folder, setup
 from .client import GaiaIdeasClient
 from .conversation import Conversation
 from .progress import NoProgress
@@ -114,6 +114,7 @@ def replay(agent, cfg, claude, idea_id, upto=None, keep_map=False):
     replied). The directory stays on failure, for what it holds. Still written: the run's row in talos.db."""
     out = STATE_DIR / agent.name / "replays" / f"{idea_id}-{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
     out.mkdir(parents=True)
+    folder_label = f"{agent.name}-replay-{out.name}"  # its own run folder, beside a live turn of the idea
     try:
         map_copy = setup.knowledge_map(agent, replay_copy=out / "map.md")
         agent = replay_agent(agent, map_copy)
@@ -121,7 +122,7 @@ def replay(agent, cfg, claude, idea_id, upto=None, keep_map=False):
         client = ReplayClient(GaiaIdeasClient(tracker, tracker.user_id(), agent.display_name), upto)
         launcher = Launcher(claude, agent, tracker.child_env(),
                             mcp=mcp_config(out / "mcp.json", agent.gaia_env, agent.env),
-                            engine=engines.for_agent(agent))
+                            engine=engines.for_agent(agent), folder_label=folder_label)
         conversation = ReplayConversation(agent, client, NoProgress(), launcher, _NoKb(), tracker.project_codes,
                                           map_copy, milestones=tracker.milestones, project_ids=tracker.project_ids,
                                           renderer=Renderer(cfg.get("browserBin"), agent.reviewer_name,
@@ -134,3 +135,4 @@ def replay(agent, cfg, claude, idea_id, upto=None, keep_map=False):
         return out, replied
     finally:
         (out / "mcp.json").unlink(missing_ok=True)
+        run_folder.remove(WORKSPACE, folder_label)

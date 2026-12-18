@@ -532,6 +532,16 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   tool. The role prompt leads the first message of a new conversation only. `lib/engines/agy_events.py` turns the
   stream-json `step_update` lines into the same events as Claude's (reply text, tool steps worded by
   `ideas/steps.describe`, the result); subagent steps are skipped and agy reports no cost.
+  A non-bare turn runs in its own folder, `<workspace>/.runs/ideas/<agent>-idea<id>` (`lib/ideas/run_folder.py`,
+  adt-5845), laid out as the workspace looks to a Claude turn (`dev-tools` and `.claude` linked to the workspace's
+  own, so per-machine state such as Nestor's map.md is the real one; `.dev-tools-runtime` to the runtime copy;
+  CLAUDE.md copied), with the engine's files written into it first (MCP servers, guard hook and the agent's rules,
+  AGENTS.md, skills, rules, memory). Before, a turn started in the workspace root with none of them, so it had no
+  Gaia tools. A turn whose denials the folder's guard doesn't keep is refused. Each turn re-points a link left at
+  another or a vanished target (a moved workspace, another tooling copy; `workspaces.share`, also used by issue
+  folders), and the guard's `dev-tools/` names what the folder's `dev-tools` link is. `talos idea-replay` runs in
+  its own folder (`<agent>-replay-<replay dir>`), removed afterwards, so it never rewrites the files of a live
+  turn of the same idea. Idea folders are not garbage-collected yet (`workspace_gc` removes only `issue-N`).
 - **Model:** a `gemini-*` model setting is passed as it is; a Claude model name (a run switched with `--engine`)
   becomes `gemini-4-neon-high`, agy's default.
 - **Session:** `--conversation <id>` resumes. A new conversation's id comes in the stream's `init` event and is stored

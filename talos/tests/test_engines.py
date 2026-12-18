@@ -229,14 +229,36 @@ class LauncherEngineTest(unittest.TestCase):
     def test_a_streamed_run_is_built_and_parsed_by_the_engine(self):
         engine = FakeEngine()
         agent = make_agent()
-        with mock.patch.object(stream, "Run", lambda *a: a):
+        with mock.patch.object(stream, "Run", lambda *a, **k: a):
             cmd, prompt, env, label, parse = stream.Launcher(Path("/bin/claude"), agent, {"A": "1"}, mcp=Path("m"),
                                                              engine=engine).start("hi", "opus", "sys", session_id="s")
         self.assertEqual((cmd, prompt, env, label), (["fake-stream", "opus"], "hi", {"A": "1"}, "run"))
         self.assertEqual(engine.calls[0], ("stream_command", os.fspath(Path("/bin/claude")), "opus", "sys",
                                            {"mcp": Path("m"), "session_id": "s", "new_session_id": None,
-                                            "bare": False}))
+                                            "bare": False, "workspace": None}))
         self.assertEqual(parse({"said": "x"}), [{"type": "text", "text": "x"}])
+
+    def test_an_engine_that_reads_its_folder_gets_the_turns_own_prepared_folder(self):
+        # adt-5845: an agy idea turn runs in .runs/ideas/<label>, with the engine's files written there first
+        root, tools = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        (root / "dev-tools").mkdir()
+        engine = FakeEngine()
+        engine.needs_run_folder = True
+        engine.prepare = lambda folder, agent, mcp, runtime: engine.calls.append(("prepare", folder, mcp, runtime))
+        started = {}
+        with mock.patch.object(stream, "WORKSPACE", root), mock.patch.object(stream, "DEV_TOOLS", tools), \
+                mock.patch.object(stream, "Run", lambda *a, **k: started.update(k)):
+            launcher = stream.Launcher(Path("/bin/agy"), make_agent(), {}, mcp=Path("m"), engine=engine)
+            launcher.start("hi", "gemini-4-neon-high", "sys", label="nestor-idea7")
+            folder = root / ".runs" / "ideas" / "nestor-idea7"
+            self.assertEqual(started["cwd"], folder)
+            self.assertEqual(engine.calls[0], ("prepare", folder, Path("m"), tools))
+            self.assertEqual(engine.calls[1][4]["workspace"], folder)
+            launcher.start("hi", "gemini-4-neon-high", "sys", label="nestor-idea7", bare=True)
+            self.assertIsNone(started["cwd"])               # a bare run has no tools: the workspace root
+            stream.Launcher(Path("/bin/agy"), make_agent(), {}, engine=engine,
+                            folder_label="nestor-replay-x").start("hi", "m", "sys", label="nestor-idea7")
+            self.assertEqual(started["cwd"], root / ".runs" / "ideas" / "nestor-replay-x")   # beside the live turn
 
     def test_without_an_engine_it_streams_claude(self):
         launcher = stream.Launcher("claude", make_agent(), {})
