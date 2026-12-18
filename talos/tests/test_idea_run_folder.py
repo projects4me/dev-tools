@@ -30,6 +30,29 @@ class RunFolderTest(unittest.TestCase):
         self.assertEqual((self.root / ".runs" / ".gitignore").read_text(encoding="utf-8"), "*\n")
         self.assertTrue((folder / "dev-tools" / "talos" / "state" / "nestor").is_dir())   # the real state
 
+    def test_every_workspace_folder_is_linked_so_relative_paths_resolve(self):
+        # adt-5852: Nestor read prometheus/docs/ui/design-system.md relative to the folder: "file does not exist"
+        (self.root / "prometheus" / "docs").mkdir(parents=True)
+        (self.root / "prometheus" / "docs" / "design-system.md").write_text("ds", encoding="utf-8")
+        for name in (".git", ".agents", ".dev-tools-runtime"):
+            (self.root / name).mkdir()
+        folder = run_folder.prepare(self.root, self.tools, "nestor-idea7", own=(".agents",))
+        for name in ("prometheus", "dev-tools", ".claude"):
+            self.assertTrue(workspaces.is_link(folder / name), name)
+        self.assertEqual((folder / "prometheus" / "docs" / "design-system.md").read_text(encoding="utf-8"), "ds")
+        for name in (".git", ".runs", ".agents"):
+            self.assertFalse(os.path.lexists(folder / name), name)       # the repo, the runs, the engine's own
+        self.assertEqual(os.path.realpath(folder / ".dev-tools-runtime"), os.path.realpath(self.tools))
+
+    def test_a_link_to_a_folder_the_workspace_no_longer_has_is_removed(self):
+        (self.root / "old").mkdir()
+        folder = run_folder.prepare(self.root, self.tools, "nestor-idea7")
+        (self.root / "old").rename(self.root / "new")
+        run_folder.prepare(self.root, self.tools, "nestor-idea7")
+        self.assertFalse(os.path.lexists(folder / "old"))
+        self.assertTrue(workspaces.is_link(folder / "new"))
+        self.assertTrue((self.root / "new").is_dir())
+
     def test_a_second_turn_reuses_the_folder(self):
         run_folder.prepare(self.root, self.tools, "nestor-idea7")
         (self.root / "CLAUDE.md").write_text("# changed", encoding="utf-8")
@@ -59,19 +82,25 @@ class RunFolderTest(unittest.TestCase):
 
     def test_a_turn_of_an_engine_that_reads_its_folder_gets_it_prepared(self):
         calls = []
-        engine = types.SimpleNamespace(needs_run_folder=True,
+        (self.root / ".agents").mkdir()
+        engine = types.SimpleNamespace(needs_run_folder=True, folder_entries=(".agents",),
                                        prepare=lambda folder, agent, mcp, tools: calls.append((folder, agent, mcp)))
         folder = run_folder.for_turn(engine, "agent", "mcp.json", self.root, self.tools, "nestor-idea7")
         self.assertEqual((folder, calls), (run_folder.path(self.root, "nestor-idea7"),
                                            [(folder, "agent", "mcp.json")]))
+        self.assertFalse(os.path.lexists(folder / ".agents"))      # the engine's own name: never the workspace's
         engine.needs_run_folder = False
         self.assertIsNone(run_folder.for_turn(engine, "agent", None, self.root, self.tools, "x"))
 
     def test_removing_a_folder_leaves_what_its_links_point_at(self):
         folder = run_folder.prepare(self.root, self.tools, "nestor-replay-1")
         (folder / ".agents").mkdir()
+        (self.root / "prometheus").mkdir()
+        (self.root / "prometheus" / "x.md").write_text("x", encoding="utf-8")
+        run_folder.prepare(self.root, self.tools, "nestor-replay-1")
         run_folder.remove(self.root, "nestor-replay-1")
         self.assertFalse(folder.exists())
+        self.assertTrue((self.root / "prometheus" / "x.md").exists())
         self.assertTrue((self.root / "dev-tools" / "talos" / "state" / "nestor").is_dir())
         self.assertTrue((self.root / ".claude" / "skills").is_dir())
         run_folder.remove(self.root, "nestor-replay-1")          # already gone: nothing to do

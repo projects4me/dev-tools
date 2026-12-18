@@ -8,6 +8,7 @@ class Engine:
     name = ""
     label = ""                  # its name in log lines and comments (e.g. "Claude")
     needs_run_folder = False    # reads its setup (MCP servers, hooks) from the folder it runs in, not from flags
+    folder_entries = ()         # the names prepare() writes into that folder, never links to the workspace's
     config_key = ""             # config.json key naming its binary (e.g. claudeBin)
     kinds = ("issues", "ideas", "events")   # the agent kinds (registry.py) it can run
     local_only = False          # True = runs on this machine only (no container runner)

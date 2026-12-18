@@ -22,6 +22,7 @@ from . import agy_agents, agy_guard, agy_hook
 from .config import AGY_READING_RULE
 from .frontmatter import FRONTMATTER, unquote
 
+AGENTS_DIR, AGENTS_FILE = ".agents", "AGENTS.md"      # what prepare writes into the run folder
 AGENTS_MD = ("# Agent instructions\n\nThe instructions for this workspace are in CLAUDE.md in this folder; read it "
              "first and follow it. Where it names Claude Code tools or skills, use your own equivalents.\n")
 GUARD_TIMEOUT = 10
@@ -39,8 +40,8 @@ def prepare(root, folder, tools, servers, memory_dir=None, guard_rules=None):
     workspace's auto-memory folder (memory.folder), None or missing for none, and `guard_rules` the agent's rules
     for the hook (agy_guard.rules), None for none."""
     root, folder = Path(root), Path(folder)
-    (folder / "AGENTS.md").write_text(AGENTS_MD, encoding="utf-8")
-    agents = folder / ".agents"
+    (folder / AGENTS_FILE).write_text(AGENTS_MD, encoding="utf-8")
+    agents = folder / AGENTS_DIR
     agents.mkdir(exist_ok=True)
     (agents / "mcp_config.json").write_text(json.dumps({"mcpServers": servers}, indent=2), encoding="utf-8")
     rules = None
