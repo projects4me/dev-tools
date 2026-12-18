@@ -28,6 +28,7 @@ from pathlib import Path
 from .. import agy_guard, agy_permissions, agy_workspace, memory
 from .. import prices
 from ..config import OUTCOME_SCHEMA, WORKSPACE, TalosError
+from ..mcp import SEARCH, SEARCH_RULE, search_server
 from ..runner import Launch
 from .agy_events import AgyEvents
 from .base import Engine
@@ -97,11 +98,20 @@ def permission_args(agent):
     profile = agy_permissions.rules(WORKSPACE, tempfile.gettempdir(), own, coding=agent.kind == "issues",
                                     extra=agent.allow_commands)
     allow += [r for r in profile if r not in allow]
+    if may_search(agent) and SEARCH_RULE not in allow:
+        allow.append(SEARCH_RULE)           # the search server prepare adds
     deny, _ = permission_rules(agent.denied_tools)
     permissions = {k: v for k, v in (("allow", allow), ("deny", deny)) if v}
     if permissions:
         cmd += ["--settings", json.dumps({"permissions": permissions}, separators=(",", ":"))]
     return cmd
+
+
+def may_search(agent):
+    """True when the agent's runs get the code search server (search-mcp) and the rule that allows it: prepare and
+    permission_args both ask this. Not for an agent with Read(<glob>) denials: the server doesn't keep them (the
+    guard hook keeps them for agy's own tools)."""
+    return not any(agy_guard.READ.fullmatch(str(t).strip()) for t in agent.denied_tools or [])
 
 
 def unsupported_denials(tools, guarded=False):
@@ -396,9 +406,12 @@ class AntigravityEngine(Engine):
 
     def prepare(self, folder, agent, mcp=None, runtime=None):
         """Write agy's files into the run folder (agy_workspace.py): the agent's MCP servers from its MCP config
-        file, the guard hook for the runtime copy with the agent's rules, AGENTS.md, skills, rules and memory."""
+        file plus the code search server (may_search), the guard hook for the runtime copy with the agent's
+        rules, AGENTS.md, skills, rules and memory."""
         servers = json.loads(Path(mcp).read_text(encoding="utf-8")).get("mcpServers", {}) if mcp else {}
         rules = agy_guard.rules(agent.allowed_tools, agent.denied_tools)
+        if may_search(agent):
+            servers = {**servers, SEARCH: search_server(folder)}
         agy_workspace.prepare(WORKSPACE, folder, runtime, servers, memory_dir=memory.folder(WORKSPACE),
                               guard_rules=rules if rules["readDeny"] or rules["writeAllow"] else None)
 

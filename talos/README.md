@@ -619,6 +619,12 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   a skill once per run. Measured on 18 agy runs: 475 of 589 reads had no range, Prometheus' 4,714-line
   `translations/en-us.json` was read whole 13 times, and about 41 tool calls came before the first edit (Claude: 7).
   Claude runs don't get it.
+- **Code search** (adt-5848): agy has no search tool (it greps through `run_command` and reads whole files one by
+  one), so `prepare` adds the read-only `search` server (`search-mcp/`, from the copy Talos runs from, started with
+  Talos' Python) to the run's `.agents/mcp_config.json`: `search` (git grep over the run folder's checkouts) and
+  `read_ranges` (several files' line ranges in one call). The run's rules allow `mcp(search/*)` without an
+  agent.json change; `lib/engines/agy.py` `may_search` decides both. An agent with `Read(<glob>)` denials (Nestor) gets
+  neither, because the server doesn't keep them. Claude runs don't get it (they have Grep and Read).
 - Not yet: a per-run `HOME`, and the `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
