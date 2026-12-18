@@ -532,6 +532,7 @@ def _load_orchestrator(path, raw):
     if not isinstance(parked, list) or not all(isinstance(g, str) and g.strip() for g in parked):
         raise TalosError(f"{path}: overlapParkedStatuses must be a list of issue statuses")
     merge_milestones = _merge_milestones(path, raw)
+    choice = parse_engines(path, raw, "orchestrator")
     numbers = {}
     for key, default, least in (("maxInFlight", 0, 0), ("maxAutoRetries", 2, 0), ("failStreakLimit", 3, 1),
                                 ("maxAutoMergesPerDay", 5, 0), ("ciRerunAttempts", 3, 0), ("ciRerunErrors", 2, 1),
@@ -606,7 +607,8 @@ def _load_orchestrator(path, raw):
         gaia_env=str(env_file), projects={}, accept_from=[], handoff_to="", milestones=[], actions={},
         statuses={}, model_default="", model_escalate="", model_by_complexity={}, permission_mode="",
         allowed_tools=[], max_iterations=0, role_prompt="", enabled=raw.get("enabled", True),
-        kind="orchestrator", orchestration=orchestration)
+        kind="orchestrator", orchestration=orchestration, engine=choice.engine,
+        fallback_engine=choice.fallback, engine_settings=choice.settings)
 
 
 def _load_events(folder, path, raw):

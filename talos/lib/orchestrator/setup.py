@@ -2,7 +2,7 @@
 
 import dataclasses
 
-from .. import policy, runner, workspaces
+from .. import engines, live_engines, policy, runner, workspaces
 from ..agamemnon import journal, premise, wiring
 from ..agamemnon.holds import release_due
 from ..agamemnon.triage import Triage, launcher
@@ -22,14 +22,12 @@ from .routes import merge_routes  # noqa: F401  (talos.py starts the workers wit
 from .worker import Orchestrator, _now
 
 
-def _triage(agent, worker, tracker, me, owners, claude, dry_run):
+def _triage(agent, worker, tracker, me, owners, binaries, dry_run):
     """Agamemnon's triage sessions (agaTriage), or None when they are off. Sessions a restart cut off go to the owner."""
     if not agent.orchestration.aga_triage:
         return None
-    if not claude:
-        raise TalosError("agaTriage needs the claude binary (claudeBin in talos/config.json)")
     triage = Triage(agent, tracker, me, owners, premise.load(),
-                    launcher(claude, agent.name, agent.orchestration, WORKSPACE, runner.run),
+                    launcher(agent, live_engines.LiveEngines(agent), binaries, WORKSPACE, runner.run),
                     run_log=wiring.run_log(worker.name), in_flight=wiring.in_flight(worker.name), dry_run=dry_run,
                     docker=lambda: wiring.docker_packet(agent))
     if not dry_run:
@@ -70,7 +68,7 @@ def start(agent, cfg, dry_run, claude=None):
                                 wiring.update_pr(worker, tracker, aga_merger, github.agamemnon_gh, agent.name),
                                 worker.dependency_done_statuses, wiring.has_pr(worker, tracker, aga_merger),
                                 wiring.update_workspace(worker, tracker))
-    triage = _triage(agent, worker, tracker, me, owners, claude, dry_run)
+    triage = _triage(agent, worker, tracker, me, owners, engines.Binaries(cfg, claude), dry_run)
     merges.triage = keeper.triage = triage
     orchestrator = Orchestrator(agent, worker, tracker, worker_id, dry_run=dry_run, merges=merges, keeper=keeper,
                                 human_merges=human, adopter=adopter, overlap=overlap, holds=holds, triage=triage)

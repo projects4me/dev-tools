@@ -103,7 +103,8 @@ class CommandTest(unittest.TestCase):
         engine = engines.get("agy")
         registry.check_engine("a.json", engine, "issues", {})
         registry.check_engine("a.json", engine, "ideas", {})
-        with self.assertRaisesRegex(TalosError, "runs issues, ideas agents, not events"):
+        registry.check_engine("a.json", engine, "orchestrator", {})
+        with self.assertRaisesRegex(TalosError, "runs issues, ideas, orchestrator agents, not events"):
             registry.check_engine("a.json", engine, "events", {})
         with self.assertRaisesRegex(TalosError, "this machine only"):
             registry.check_engine("a.json", engine, "issues", {"type": "container", "image": "x"})
