@@ -508,8 +508,10 @@ without a restart; runs in flight are never touched.
 
 - **Per run:** `talos dispatch <agent> N --engine agy` runs one issue on another engine (no fallback then).
 - **Ship prompt per engine:** `engines.<engine>.shipPrompt` replaces the agent's `shipPrompt` for ship sessions on that
-  engine (must contain `{handoff}`). The shipped agy one does the reviews inline, since agy has no subagents, and skips
-  `ai design-review`.
+  engine (must contain `{handoff}`). The shipped agy one runs the reviews with agy's own subagents
+  (`invoke_subagent` `design-reviewer` and `correctness-reviewer` in parallel, see Workspace files below), the full
+  suite itself in the foreground, and the recorded round with `ai design-review <repo> --engine agy`, so agy PRs get
+  `DESIGN REVIEW: clean (agy)` when it was clean (adt-5850).
 - **Models and limits per engine:** `engines.<engine>.model` (`default`, `escalate` defaulting to it, `byComplexity`
   defaulting to none) and `limitsByModel` replace the agent's (or its Gaia spec's) for runs on that engine. Without
   them a run on agy maps a Claude model name to agy's default model; Claude can't map a Gemini name, so an agy agent
@@ -625,6 +627,19 @@ and `--dry-run` prints the agy command. Gaia agent specs are unchanged. Differen
   `read_ranges` (several files' line ranges in one call). The run's rules allow `mcp(search/*)` without an
   agent.json change; `lib/engines/agy.py` `may_search` decides both. An agent with `Read(<glob>)` denials (Nestor) gets
   neither, because the server doesn't keep them. Claude runs don't get it (they have Grep and Read).
+- **Subagents** (adt-5850, `lib/agy_agents.py`): every `.claude/agents/*.md` of the workspace (design-reviewer, correctness-reviewer,
+  test-runner, deep-reasoner) is written as an agy subagent into `.agents/agents/`, replaced on every run: same
+  name and description and the body as its system prompt, `subagent: true`, `mainAgent: false`, the model left to
+  inherit the run's, and its Claude tools mapped to agy's (`Read`/`Grep`/`Glob` → `read_file`, `Bash` →
+  `run_command`, `Edit`/`Write` → `edit_file`/`write_file`; no `tools` → all), so the reviewers get
+  `[read_file, run_command]` and no edit tool. A name agy has built in (`self`, `research`, `browser`,
+  `image-generator`) gets a `claude-` prefix; tools of which none maps give `[read_file]`, never `[]`. Two agents that
+  end up with one name, or a block scalar (`>`, `|`) in the frontmatter, stop the run with an error naming the file.
+  agy calls them with `invoke_subagent` (TypeName = the name); in a probe the run's `--settings` rules also applied
+  inside the subagent, which is not guaranteed. Every agent rather than a fixed list, so a new one needs no Talos
+  change.
+  Measured before: agy read the agent files 22 times in 18 runs and built the reviewers itself with
+  `define_subagent`, always with write tools.
 - Not yet: a per-run `HOME`, and the `repoSettings` Claude gets are not passed to agy.
 
 **Per-engineer settings.** Everyone runs their own Talos with the shared Agent Odysseus identity, so each copy must
@@ -1158,7 +1173,7 @@ The pre-SQLite `state/sessions.json` is imported when `talos run`/`dispatch` sta
 | `lib/container.py` + `container/` | `ContainerRunner`: the run in a container (`docker run` with the credentials by name); the image and its entrypoint |
 | `lib/workspaces.py` | per-issue workspaces: `.runs/issue-N` with the repo's worktree and the tooling linked in |
 | `lib/agy_permissions.py` | agy's permission profile (programs, git, docker, project-tool path forms, reads) and the denied command or file of a blocked run; `lib/permission_inventory.py` reads the Claude transcripts behind it (`talos permissions`) |
-| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules, memory); `lib/agy_hook.py` is the guard as an agy hook, `lib/agy_guard.py` the agent's path and write rules it keeps |
+| `lib/agy_workspace.py` | the files an agy run finds in its workspace (AGENTS.md, `.agents/` MCP config, guard hook, skills, rules, memory, subagents from `lib/agy_agents.py`; `lib/frontmatter.py` reads the Markdown frontmatter); `lib/agy_hook.py` is the guard as an agy hook, `lib/agy_guard.py` the agent's path and write rules it keeps |
 | `lib/memory.py` | the workspace's Claude auto-memory folder, which every run is pointed at |
 | `lib/mcp.py` | the agent's MCP config: only the gaia server from the copy Talos runs from |
 | `lib/tracker.py` | Gaia as one agent, through the `gaia-mcp` client |

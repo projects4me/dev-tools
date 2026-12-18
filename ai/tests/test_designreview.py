@@ -78,7 +78,7 @@ class TreeBoundRecordTest(unittest.TestCase):
         self.assertIn("not clean (unclear report", self.line("tree-1")[1])
 
     def test_a_reviewer_timeout_records_nothing(self):
-        args = mock.Mock(repo="dev-tools")
+        args = mock.Mock(repo="dev-tools", engine="claude")
         with mock.patch.object(reviewrecord.results, "tree_fingerprint", return_value="tree-1"), \
                 mock.patch.object(designreview, "change", return_value=("main", "diff", [])), \
                 mock.patch.object(designreview, "agent_file") as agent, \
@@ -95,7 +95,7 @@ class TreeBoundRecordTest(unittest.TestCase):
                                                      "during the review)"))
 
     def test_command_records_the_tree_it_started_on(self):
-        args = mock.Mock(repo="dev-tools")
+        args = mock.Mock(repo="dev-tools", engine="claude")
         with mock.patch.object(reviewrecord.results, "tree_fingerprint", return_value="tree-1"), \
                 mock.patch.object(designreview, "change", return_value=("main", "diff", [])), \
                 mock.patch.object(designreview, "agent_file") as agent, \
@@ -105,6 +105,33 @@ class TreeBoundRecordTest(unittest.TestCase):
             self.assertEqual(designreview.cmd_design_review(args), 0)
             self.assertEqual((ask.call_args[0][1], ask.call_args[0][-1]), ("Review.", "sonnet"))
             self.assertEqual(reviewrecord.ship_line("dev-tools")[0], reviewrecord.REVIEW_LINE)
+            self.assertEqual(reviewrecord.last("dev-tools")["engine"], "claude")
+
+    def test_the_agy_engine_reviews_read_only_and_is_named_in_the_line(self):
+        args = mock.Mock(repo="dev-tools", engine="agy")
+        with mock.patch.object(reviewrecord.results, "tree_fingerprint", return_value="tree-1"), \
+                mock.patch.object(designreview, "change", return_value=("main", "diff", [])), \
+                mock.patch.object(designreview, "agent_file") as agent, \
+                mock.patch.object(designreview.headless, "ask") as claude, \
+                mock.patch.object(designreview.agyreview, "ask", return_value=CLEAN) as agy, \
+                mock.patch.object(designreview, "say"):
+            agent.return_value.read_text.return_value = "---\nmodel: sonnet\n---\nReview."
+            self.assertEqual(designreview.cmd_design_review(args), 0)
+            claude.assert_not_called()
+            prompt, instructions, workspace, timeout = agy.call_args[0]
+            self.assertEqual((instructions, timeout), ("Review.", designreview.TIMEOUT_SECONDS))
+            self.assertIn(f"(folder `{designreview.repo_dir('dev-tools')}`)", prompt)   # absolute: agy runs elsewhere
+            self.assertIn("```diff\ndiff\n```", prompt)
+            self.assertEqual(reviewrecord.last("dev-tools")["engine"], "agy")
+            self.assertEqual(reviewrecord.ship_line("dev-tools")[0], "DESIGN REVIEW: clean (agy)")
+
+    def test_a_record_from_before_engines_is_claudes(self):
+        reviewrecord.record("dev-tools", "tree-1", reviewrecord.verdict(CLEAN), CLEAN)
+        path = reviewrecord._file("dev-tools")
+        rec = reviewrecord.json.loads(path.read_text(encoding="utf-8"))
+        del rec["engine"]
+        path.write_text(reviewrecord.json.dumps(rec), encoding="utf-8")
+        self.assertEqual(self.line("tree-1")[0], reviewrecord.REVIEW_LINE)
 
 
 class ShipLineTest(unittest.TestCase):

@@ -1,7 +1,8 @@
 """The recorded result of the last `ai design-review` per repo, tied to the tree it reviewed like `ai test`'s run
 (results.tree_fingerprint), and the PR-body line `ai ship` derives from it.
 
-The verdict is read from the design-reviewer's own report, not taken from the agent (no ship.json field).
+The verdict is read from the design-reviewer's own report, not taken from the agent (no ship.json field). The
+record names the engine that reviewed; the line names it too unless it was Claude, so a Claude line stays as it was.
 """
 
 import json
@@ -11,6 +12,7 @@ from . import results
 from .common import STATE_DIR, checkout_state_file
 
 REVIEW_LINE = "DESIGN REVIEW: clean"      # `ai ship` writes it into the PR body for the reviewer (advisory)
+DEFAULT_ENGINE = "claude"                 # a record from before engines were recorded is Claude's
 FINDING = re.compile(r"^\s*[-*]\s*\[(blocker|should-fix|nit)\]", re.I)
 OPEN = re.compile(r"\[(blocker|should-fix)\]", re.I)            # however the bullet is formatted
 NO_FINDINGS = re.compile(r"^\W*no findings\W*$", re.I | re.M)      # the report's own closing line
@@ -44,16 +46,19 @@ def last(repo):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-def record(repo, fingerprint, found, report, stale=False):
-    """Store a review of the tree `fingerprint`; a stale one (the tree changed while it ran) is never clean."""
+def record(repo, fingerprint, found, report, stale=False, engine=DEFAULT_ENGINE):
+    """Store `engine`'s review of the tree `fingerprint`; a stale one (the tree changed while it ran) is never
+    clean."""
     STATE_DIR.mkdir(exist_ok=True)
-    _file(repo).write_text(json.dumps({"fingerprint": fingerprint, "clean": found["clean"] and not stale,
+    _file(repo).write_text(json.dumps({"fingerprint": fingerprint, "engine": engine,
+                                       "clean": found["clean"] and not stale,
                                        "stale": stale, "open": found["open"], "findings": found["findings"],
                                        "report": report}, indent=2), encoding="utf-8")
 
 
 def ship_line(repo):
-    """(REVIEW_LINE or None, why): the line `ai ship` puts in the PR body for the current tree."""
+    """(the line or None, why): the line `ai ship` puts in the PR body for the current tree, REVIEW_LINE with the
+    engine after it when that wasn't Claude (`DESIGN REVIEW: clean (agy)`)."""
     rec = last(repo)
     if not rec:
         return None, f"no recorded design review: run `dev-tools/ai/ai design-review {repo}` on the final tree"
@@ -61,4 +66,6 @@ def ship_line(repo):
         return None, f"the tree changed since the last design review: run `dev-tools/ai/ai design-review {repo}`"
     if not rec["clean"]:
         return None, f"the last design review is not clean ({describe(rec)})"
-    return REVIEW_LINE, "the design review recorded for this tree is clean"
+    engine = rec.get("engine", DEFAULT_ENGINE)
+    line = REVIEW_LINE if engine == DEFAULT_ENGINE else f"{REVIEW_LINE} ({engine})"
+    return line, f"the design review recorded for this tree is clean ({engine})"

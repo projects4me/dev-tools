@@ -144,9 +144,12 @@ def build_parser():
                                               "comment and the PR's CI, and end with what needs addressing")
 
     sp = add("design-review", designreview.cmd_design_review, "run the design-reviewer headless on the repo's "
-             "change and record its verdict for this tree; ai ship writes the design-review line from it "
-             "(advisory: the merge gate doesn't read it; exit 0 clean, 1 not)")
+             "change (on Claude, or on agy with --engine agy) and record its verdict and engine for this tree; "
+             "ai ship writes the design-review line from it (advisory: the merge gate doesn't read it; exit 0 clean, "
+             "1 not)")
     sp.add_argument("repo", choices=repos)
+    sp.add_argument("--engine", choices=designreview.ENGINES, default=designreview.ENGINES[0],
+                    help="who reviews: Claude Code (claude -p, the default) or Antigravity (agy -p, read-only)")
 
     sp = add("mergecheck", mergegate.cmd_mergecheck, "the merge gate for an agent PR's head commit: "
              "CI green, tests recorded, mergeable, "
