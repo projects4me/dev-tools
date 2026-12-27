@@ -42,8 +42,22 @@ def settings_from(spec, fallback):
         "max_turns": _limit(config, "maxTurns", fallback["max_turns"]),
         "max_iterations": _limit(config, "maxRunsPerIssue", fallback["max_iterations"]),
         "permission_mode": mode,
+        "allowed_commands": allowed_commands(config),
         "session": session_settings(model_config.get("session")),
     }
+
+
+def allowed_commands(config):
+    """config.allowedCommands: permission rules (Bash(git status:*), a tool name) the agent may run without a prompt.
+    A list of non-empty strings; anything else adds nothing."""
+    raw = config.get("allowedCommands")
+    if not isinstance(raw, list):
+        return []
+    rules = []
+    for rule in raw:
+        if isinstance(rule, str) and rule.strip() and rule.strip() not in rules:
+            rules.append(rule.strip())
+    return rules
 
 
 SESSION_DEFAULTS = {"idleMinutes": 55, "maxContextTokens": 150000, "resetOnCreatedPlan": True}

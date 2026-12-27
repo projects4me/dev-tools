@@ -140,5 +140,33 @@ class DispatcherReportTest(unittest.TestCase):
         tracker = self.run_with("blocked", client, agent_id="")
         self.assertEqual((client.posts, len(tracker.handoffs)), ([], 1))
 
+    def test_a_refused_command_is_reported_as_a_broken_block(self):
+        client = FakeClient()
+        done = result("done")
+        done["permission_denials"] = [{"tool_name": "Bash", "tool_input": {"command": "docker ps"}}]
+        self.dispatch(make_issue(), [done], reporter=reporter(client), gaia_agent_id="ag-1")
+        blocks = [p for p in client.posts if p[1] == "agentblock"]
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0][2]["reason"], "broken: permission refused for Bash: docker ps")
+
+
+class RefusedCommandsTest(unittest.TestCase):
+    def test_names_each_refused_command_once(self):
+        denials = [{"tool_name": "Bash", "tool_input": {"command": "git  push\norigin"}},
+                   {"tool_name": "Bash", "tool_input": {"command": "git push origin"}},
+                   {"tool_name": "WebFetch", "tool_input": {"url": "x"}}, "junk"]
+        self.assertEqual(block_reports.refused_commands({"permission_denials": denials}),
+                         ["Bash: git push origin", "WebFetch"])
+
+    def test_no_denials_no_refusal(self):
+        for result_ in (None, {}, {"permission_denials": []}, {"permission_denials": "x"}):
+            self.assertEqual(block_reports.refused_commands(result_), [])
+
+    def test_secrets_in_a_refused_command_are_masked(self):
+        found = block_reports.refused_commands({"permission_denials": [
+            {"tool_name": "Bash", "tool_input": {"command": "curl -H 'Authorization: Bearer abcdefghijkl1234'"}}]})
+        self.assertNotIn("abcdefghijkl1234", found[0])
+
+
 if __name__ == "__main__":
     unittest.main()

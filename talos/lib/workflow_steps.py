@@ -75,7 +75,9 @@ def with_spec(agent, spec):
         max_turns=int(config.get("maxTurns") or agent.max_turns),
         max_iterations=int(config.get("maxRunsPerIssue") or agent.max_iterations),
         permission_mode=config.get("permissionMode") or agent.permission_mode,
-        allowed_tools=[*agent.allowed_tools, *granted])
+        allowed_tools=[*agent.allowed_tools, *granted],
+        allowed_commands=[*agent.allowed_commands,
+                          *[c for c in agent_spec.allowed_commands(config) if c not in agent.allowed_commands]])
 
 
 def report(dispatched, run):

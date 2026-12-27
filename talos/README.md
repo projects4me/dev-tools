@@ -131,6 +131,14 @@ agent.json stays for Talos' own agents (Odysseus, Nestor, Agamemnon), which keep
   | `config.maxTurns`, `config.maxRunsPerIssue` | the turn cap and `maxIterations`; null = the template's |
   | `config.permissionMode` | `claude --permission-mode`, one of `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; null = the template's |
   | `toolGrants` | added to the template's `allowedTools` (an MCP server or tool, a runtime tool's permission rule) |
+  | `config.allowedCommands` | permission rules (`Bash(git status:*)`, a tool name) added to the session settings' `permissions.allow`, after what the repo's `repoSettings` give (no duplicates) |
+
+  **Permission refusals.** A run whose result lists `permission_denials` (a command the session's permissions refused)
+  is reported to Gaia as an `agentblock` with reason `broken: permission refused for <tool>: <command>` (secrets
+  masked), so the missing allowance shows up as a broken block; the run itself carries on as before. Not reported for
+  workflow steps. **Moving `repoSettings` allowances:** a `permissions.allow` rule in `config.json` `repoSettings` is
+  per repo; to move it onto the agent, add the rule to that agent's `allowedCommands` in Gaia and drop it from
+  `repoSettings`. Both keep working meanwhile: the two lists are merged.
 
   Everything machine-local comes from `agents/gaia-runtime/template.json`, overlaid by its `agent.local.json`
   (`p4m configure` writes the reviewer there): agent.json's issues-agent keys (`projects`, `allowedTools`,

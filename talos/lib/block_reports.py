@@ -31,6 +31,28 @@ def mask(text):
     return text
 
 
+def refused_commands(result):
+    """The commands a run's permission mode refused, from the result's `permission_denials` (Claude Code lists each
+    refused tool call with its tool name and input): "Bash: git push" or just the tool's name. Without duplicates."""
+    denials = (result or {}).get("permission_denials")
+    found = []
+    for denial in denials if isinstance(denials, list) else []:
+        if not isinstance(denial, dict):
+            continue
+        tool = str(denial.get("tool_name") or "tool")
+        data = denial.get("tool_input")
+        command = data.get("command") if isinstance(data, dict) else None
+        text = f"{tool}: {mask(' '.join(str(command).split()))[:200]}" if command else tool
+        if text not in found:
+            found.append(text)
+    return found
+
+
+def refusal_reason(commands):
+    """The block reason for refused commands: a broken block, naming them."""
+    return "broken: permission refused for " + "; ".join(commands)
+
+
 def log_tail(path, limit=TAIL_BYTES):
     """The last `limit` bytes of a run log, secrets masked ("" when there is no log or it can't be read)."""
     if not path:
