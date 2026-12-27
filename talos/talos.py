@@ -16,7 +16,7 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-from lib import repo_sync_timer
+from lib import health_report, repo_sync_timer
 from lib import block_reports, container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
 from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
@@ -80,6 +80,10 @@ def _run(args):
             log(f"service identity: {e}")
     log(f"starting with {len(agents)} agent(s): {', '.join(a.name for a in agents)}; claude {claude}")
     dispatchers, orchestrators, event_workers = [], [], []
+    health = None if identity is None else health_report.start(
+        identity.gaia, lambda: [lease for d in list(dispatchers) for lease in d.held_leases()])
+    if identity is None:
+        log("health report: off (no service identity)")
     repo_sync = None if args.dry_run else repo_sync_timer.start(int(cfg.get("repoSyncMinutes", 10)))
     merge_routes = orchestrator_setup.merge_routes(agents)     # worker -> its orchestrator's automatic merges
     for agent in agents:
@@ -124,6 +128,8 @@ def _run(args):
     finally:
         if repo_sync:
             repo_sync.set()
+        if health:
+            health.set()
         if discovery:
             discovery.shutdown()
         for dispatcher in dispatchers:

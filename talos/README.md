@@ -1040,6 +1040,10 @@ and is `enabled: false` until the engineer turns it on.
   with the token in `agamemnon/agamemnon.env` (see `agamemnon/README.md`). `talos check --agent agamemnon` shows the
   login and fails when the token can't write to one of the worker's repos.
 
+## Health report (`lib/health_report.py`)
+
+`talos run` posts the machine's health to Gaia's `runtimehealth` resource every minute (AR-004), so Gaia retries contention and service-down blocks only when the machine is calm: `dockerHealthy` (from `docker info`), `load1` (null on Windows), `cpuCount`, `memAvailablePercent`, `runningSuites` (repos whose runs hold a test slot; only gaia leases slots today) and `gaiaReachable` (always true: a report that reached Gaia proves it). A failed post is logged and tried again the next minute. Not started on `--dry-run` or without a service identity.
+
 ## Docker state
 
 `lib/docker_state.py` reads Docker for Talos: `read()` returns the CLI (found or not), the daemon (reachable, with the
