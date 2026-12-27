@@ -1,0 +1,88 @@
+"""Reporting what happened to Gaia (Agent runtime AR-006): a run that ends blocked becomes an `agentblock`, and every
+hand-off to a person an `agentevent` of kind `handed_off`, both posted as Talos' service client (the runtime Gaia
+knows). Gaia classifies the block and computes its signature from the reason and the log tail.
+
+Reporting is best effort: a failure is logged and never fails or delays the run, and the comments stay as they are."""
+
+import re
+
+from .config import log
+
+TAIL_BYTES = 8 * 1024          # Gaia's DETAIL_MAX_BYTES (agentblockBehavior)
+READ_BYTES = 64 * 1024         # how much of the end of a run log is read to cut the tail from
+
+STEPS = ("implement", "ci_fix", "conflict_fix", "review_fix", "other")          # Gaia's agentblock step values
+
+_MASKS = (
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})"),
+     "***"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 ***"),
+    (re.compile(r"(?i)\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api_?key|client_secret)[A-Za-z0-9_]*)(\\?\"?\s*[=:]\s*\\?\"?)[^\s\"',;&\\]+"),
+     r"\1\2***"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "***"),
+    (re.compile(r"(?i)(https?://[^/\s:@]+:)[^@\s/]+@"), r"\1***@"),
+)
+
+
+def mask(text):
+    """The text with tokens, passwords and secret-looking assignments replaced by ***."""
+    for pattern, replacement in _MASKS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def log_tail(path, limit=TAIL_BYTES):
+    """The last `limit` bytes of a run log, secrets masked ("" when there is no log or it can't be read)."""
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - READ_BYTES))
+            raw = f.read()
+    except OSError:
+        return ""
+    text = mask(raw.decode("utf-8", errors="replace"))
+    return text.encode("utf-8")[-limit:].decode("utf-8", errors="ignore").lstrip("\n")
+
+
+class Reporter:
+    """Posts blocks and hand-offs to Gaia. `client()` returns the gaia-mcp client signed in as Talos' service client."""
+
+    def __init__(self, client, name="talos"):
+        self._client, self.name = client, name
+
+    def _post(self, module, attributes):
+        client = self._client()
+        payload = client.request("POST", module, body={"data": {"type": module, "attributes": attributes}})
+        rows = client.flatten(payload)
+        return str(rows[0]["id"]) if rows and rows[0].get("id") else None
+
+    def block(self, issue, agent_id, step, reason, log_text=""):
+        """Report a blocked run; returns the block's id, or None when it could not be reported."""
+        if not agent_id or not issue.get("id"):
+            return None
+        attributes = {"issueId": str(issue["id"]), "agentId": str(agent_id),
+                      "step": step if step in STEPS else "other",
+                      "reason": str(reason or "agent_blocked"), "detail": log_text or str(reason or "agent_blocked")}
+        try:
+            block_id = self._post("agentblock", attributes)
+            log(f"#{issue.get('number')} block reported to Gaia ({attributes['reason']})", self.name)
+            return block_id
+        except Exception as e:          # noqa: BLE001  (never fails the run)
+            log(f"#{issue.get('number')} block not reported to Gaia: {e}", self.name)
+            return None
+
+    def handed_off(self, issue, agent_id, block_id=None):
+        """Report a hand-off to a person; returns True when Gaia took it."""
+        if not agent_id or not issue.get("id"):
+            return False
+        attributes = {"issueId": str(issue["id"]), "agentId": str(agent_id), "kind": "handed_off"}
+        if block_id:
+            attributes["blockId"] = str(block_id)
+        try:
+            self._post("agentevent", attributes)
+            return True
+        except Exception as e:          # noqa: BLE001  (never fails the run)
+            log(f"#{issue.get('number')} hand-off not reported to Gaia: {e}", self.name)
+            return False

@@ -10,8 +10,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import (engines, live_engines, live_limits, memory, policy, pr_handoff, pool, prices, prometheus_warmup,
-               record_runs, runner, runtime_check, sessions, workspaces)
+from . import (block_reports, engines, live_engines, live_limits, memory, policy, pr_handoff, pool, prices,
+               prometheus_warmup, record_runs, runner, runtime_check, sessions, workspaces)
 from .dependency_gate import DependencyGate
 from .registry import Action, on_engine
 from .usage_pause import UsagePauses
@@ -58,8 +58,9 @@ class Dispatcher:
 
     def __init__(self, agent, tracker, claude, dry_run=False, mcp=None, collector=None, merge_route=None,
                  docker_free=None, idle_free=None, docker_pause=None, docker_resume=None, repo_settings=None,
-                 binaries=None, engine=None):
+                 binaries=None, engine=None, reporter=None):
         self.agent = agent
+        self.reporter = reporter        # block_reports.Reporter: blocks and hand-offs go to Gaia too (None = not)
         self.tracker = tracker
         self.claude = claude
         self.binaries = binaries or engines.Binaries({}, claude)    # engine -> its binary (claudeBin, agyBin)
@@ -635,7 +636,7 @@ class Dispatcher:
         if changed:
             if outcome == policy.LIMITED:
                 self._pause_for_limit(number, reset_at, engine, pick)   # the usage limit still holds for the other issues
-            return self._runtime_changed(number, changed, diff_log.name, step)
+            return self._runtime_changed(issue, changed, diff_log.name, step)
 
         if outcome == policy.LIMITED:
             sessions.update(self.agent.name, number, runs=done_runs)   # a limited run is not an iteration
@@ -681,16 +682,19 @@ class Dispatcher:
                 self._back_to_merge_loop(issue, repo)
         elif outcome in ("needs_input", "blocked"):
             title = "needs your input" if outcome == "needs_input" else "is blocked"
+            block_id = None
+            if outcome == "blocked" and not step:
+                block_id = self._report_block(issue, reason or "agent_blocked", log_path)
             self._hand_off(number, outcome, f"{self.agent.display_name} {title}", comment or summary,
                            reason=reason or ("agent_needs_input" if outcome == "needs_input" else "agent_blocked"),
-                           detail=policy.handback_detail(result), step=step)
+                           detail=policy.handback_detail(result), step=step, report=(issue, block_id))
         else:  # failed
             body = (f"<p>{html.escape(summary)}</p>"
                     f"<p>Talos log: <code>dev-tools/talos/state/logs/{html.escape(log_name)}</code></p>")
             if comment:
                 body += f"<pre>{html.escape(comment)}</pre>"
             self._hand_off(number, "failed", f"{self.agent.display_name}: run failed", body, escaped=True,
-                           reason=reason or "run_error", step=step)
+                           reason=reason or "run_error", step=step, report=(issue, None))
         return outcome
 
     # -- the runtime copy (runtime_check.py) -----------------------------------------------------
@@ -720,9 +724,11 @@ class Dispatcher:
                 + (f"not fully restored: {'; '.join(left)}" if left else "restored"), self.agent.name)
         return found, log_path
 
-    def _runtime_changed(self, number, found, log_name, step=None):
+    def _runtime_changed(self, issue, found, log_name, step=None):
         """The run changed the tooling it ran on: whatever it reported, the issue goes to a person as blocked."""
+        number = issue["number"]
         items = "".join(f"<li><code>{html.escape(line)}</code></li>" for line in found)
+        block_id = None if step else self._report_block(issue, "runtime_changed", runner.LOG_DIR / log_name)
         self._hand_off(number, "blocked", f"{self.agent.display_name}: changed the tooling in place",
                        f"<p>The run changed the runtime copy of dev-tools (<code>{workspaces.RUNTIME_NAME}</code>), "
                        f"the tooling Talos and its agents run on:</p><ul>{items}</ul>"
@@ -730,7 +736,8 @@ class Dispatcher:
                        f"<code>dev-tools/talos/state/logs/{html.escape(log_name)}</code>. Tooling must not be edited "
                        f"or have branches checked out in place: it only changes through <code>p4m runtime "
                        f"update</code>, and a fault in dev-tools becomes a dev-tools issue. Runs in parallel share "
-                       f"the copy, so check the diff belongs to this issue.</p>", escaped=True, step=step)
+                       f"the copy, so check the diff belongs to this issue.</p>", escaped=True, step=step,
+                       report=(issue, block_id))
         return "blocked"
 
     def _route_pr(self, issue, repo, pr):
@@ -803,9 +810,25 @@ class Dispatcher:
         self.tracker.comment(number, title, body if escaped or body.lstrip().startswith("<")
                              else f"<p>{html.escape(body)}</p>")
 
-    def _hand_off(self, number, outcome, title, body, escaped=False, reason=None, detail=None, step=None):
+    def _reporting(self):
+        return bool(self.reporter and not self.dry_run and self.agent.gaia_agent_id)
+
+    def _report_block(self, issue, reason, log_path):
+        """Report a blocked run to Gaia's agentblock; returns the block id, or None (not reported)."""
+        if not self._reporting():
+            return None
+        step = "review_fix" if issue.get("status_before_pickup") == "in_review" else "implement"
+        return self.reporter.block(issue, self.agent.gaia_agent_id, step, reason, block_reports.log_tail(log_path))
+
+    def _report_handoff(self, issue, block_id=None):
+        if self._reporting():
+            self.reporter.handed_off(issue, self.agent.gaia_agent_id, block_id)
+
+    def _hand_off(self, number, outcome, title, body, escaped=False, reason=None, detail=None, step=None,
+                  report=None):
         """Comment, set the status and assignee, and store the reason code (and its detail) of the handback. For a
-        workflow step only the outcome and the comment are kept, for its report: the workflow hands the issue on."""
+        workflow step only the outcome and the comment are kept, for its report: the workflow hands the issue on.
+        `report` is (issue, block id): the hand-off is reported to Gaia too, also when it goes through on a retry."""
         if step:
             step.outcome = outcome
             step.comment = f"<p><strong>{html.escape(title)}</strong></p>" + (
@@ -823,11 +846,16 @@ class Dispatcher:
             self._comment(number, title, body, escaped)
             self.tracker.hand_off(number, status, self.agent.handoff_to)
             log(f"#{number} handed off: status '{status}', assigned to {self.agent.handoff_to}", self.agent.name)
+            if report:
+                self._report_handoff(*report)
         except TalosError as e:
             log(f"#{number} hand-off failed: {e}; recorded, retrying until it succeeds", self.agent.name)
             sessions.update(self.agent.name, number, pending_status=status, pending_assignee=self.agent.handoff_to,
                             pending_tries=0, handoff_reason="handoff_failed",
-                            handoff_detail=json.dumps({"reason": reason, "detail": detail, "error": str(e)}))
+                            handoff_detail=json.dumps({"reason": reason, "detail": detail, "error": str(e),
+                                                       "report": report and {"issue": {"id": report[0].get("id"),
+                                                                                       "number": number},
+                                                                             "block_id": report[1]}}))
 
     def retry_handoffs(self, source):
         """Try again every handback Gaia refused; one that goes through is cleared. Returns how many succeeded."""
@@ -842,9 +870,12 @@ class Dispatcher:
                 log(f"#{number} hand-off retry {tries} failed ({source}): {e}", self.agent.name)
                 continue
             try:
-                original = (json.loads(entry.get("handoff_detail") or "{}") or {}).get("reason")
+                stored = json.loads(entry.get("handoff_detail") or "{}") or {}
             except ValueError:
-                original = None
+                stored = {}
+            original = stored.get("reason")
+            if stored.get("report"):
+                self._report_handoff(stored["report"]["issue"], stored["report"]["block_id"])
             sessions.clear_pending(self.agent.name, number)
             sessions.update(self.agent.name, number, handoff_reason=original or "handed_off", handoff_detail="")
             log(f"#{number} handed off after {tries} retries ({source}): status '{status}', assigned to {assignee}",

@@ -1,0 +1,144 @@
+"""Reporting blocks and hand-offs to Gaia (block_reports.py) with a fake client, and the dispatcher's end-of-run path."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from lib import block_reports  # noqa: E402
+import test_dispatcher  # noqa: E402
+from test_dispatcher import result  # noqa: E402
+from test_policy import make_issue  # noqa: E402
+
+
+class FakeClient:
+    def __init__(self, fail=None):
+        self.posts, self.fail = [], fail
+
+    def request(self, method, path, params=None, body=None):
+        if self.fail:
+            raise self.fail
+        self.posts.append((method, path, body["data"]["attributes"]))
+        return {"data": {"id": f"{path}-1", "attributes": body["data"]["attributes"]}}
+
+    @staticmethod
+    def flatten(payload):
+        return [{"id": payload["data"]["id"], **payload["data"]["attributes"]}]
+
+
+def reporter(client):
+    return block_reports.Reporter(lambda: client, "odysseus")
+
+
+ISSUE = {"id": "iss-1", "number": 42}
+
+
+class ReporterTest(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.object(block_reports, "log", lambda *a, **k: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_block_is_posted_with_its_detail(self):
+        client = FakeClient()
+        block_id = reporter(client).block(ISSUE, "ag-1", "implement", "base_test_failed", "tail")
+        self.assertEqual(block_id, "agentblock-1")
+        self.assertEqual(client.posts, [("POST", "agentblock", {
+            "issueId": "iss-1", "agentId": "ag-1", "step": "implement", "reason": "base_test_failed",
+            "detail": "tail"})])
+
+    def test_unknown_step_is_other_and_empty_tail_falls_back_to_the_reason(self):
+        client = FakeClient()
+        reporter(client).block(ISSUE, "ag-1", "nonsense", "agent_blocked", "")
+        attributes = client.posts[0][2]
+        self.assertEqual((attributes["step"], attributes["detail"]), ("other", "agent_blocked"))
+
+    def test_handed_off_event_carries_the_block(self):
+        client = FakeClient()
+        self.assertTrue(reporter(client).handed_off(ISSUE, "ag-1", block_id="blk"))
+        self.assertEqual(client.posts[0][1:], ("agentevent", {
+            "issueId": "iss-1", "agentId": "ag-1", "kind": "handed_off", "blockId": "blk"}))
+
+    def test_a_failing_report_is_logged_not_raised(self):
+        client = FakeClient(fail=RuntimeError("gaia down"))
+        self.assertIsNone(reporter(client).block(ISSUE, "ag-1", "implement", "r"))
+        self.assertFalse(reporter(client).handed_off(ISSUE, "ag-1"))
+
+    def test_without_an_agent_id_nothing_is_sent(self):
+        client = FakeClient()
+        self.assertIsNone(reporter(client).block(ISSUE, "", "implement", "r"))
+        self.assertFalse(reporter(client).handed_off(ISSUE, ""))
+        self.assertEqual(client.posts, [])
+
+
+class MaskTest(unittest.TestCase):
+    def test_secrets_are_masked(self):
+        text = ("token ghp_" + "a" * 30 + "\nAuthorization: Bearer abcdefgh12345\nGAIA_PASSWORD=hunter2\n"
+                "git clone https://user:pw123@host/x\nplain line")
+        out = block_reports.mask(text)
+        for secret in ("ghp_aaaa", "abcdefgh12345", "hunter2", "pw123"):
+            self.assertNotIn(secret, out)
+        self.assertIn("plain line", out)
+
+    def test_escaped_json_and_private_keys_are_masked(self):
+        text = ('{"text":"{\\"client_secret\\": \\"s3cr3tvalue\\"}"}\n'
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAkeybody\n-----END OPENSSH PRIVATE KEY-----\nafter")
+        out = block_reports.mask(text)
+        self.assertNotIn("s3cr3tvalue", out)
+        self.assertNotIn("keybody", out)
+        self.assertIn("after", out)
+
+    def test_tail_is_cut_to_8kb_and_masked(self):
+        path = Path(tempfile.mkdtemp()) / "run.json"
+        path.write_text("x" * 20000 + "\nSECRET_TOKEN=abc123xyz\nend", encoding="utf-8")
+        tail = block_reports.log_tail(path)
+        self.assertLessEqual(len(tail.encode()), block_reports.TAIL_BYTES)
+        self.assertIn("SECRET_TOKEN=***", tail)
+        self.assertEqual(block_reports.log_tail(None), "")
+        self.assertEqual(block_reports.log_tail(path.parent / "missing"), "")
+
+
+class DispatcherReportTest(unittest.TestCase):
+    """The dispatcher reports a blocked run and its hand-off; other outcomes only the hand-off. Borrows the
+    dispatcher suite's fixture without inheriting its tests."""
+    setUp, tearDown, dispatch = (test_dispatcher.DispatcherTest.setUp, test_dispatcher.DispatcherTest.tearDown,
+                                 test_dispatcher.DispatcherTest.dispatch)
+
+    def run_with(self, outcome, client, agent_id="ag-1"):
+        issue = make_issue()
+        _, tracker = self.dispatch(issue, [result(outcome)], reporter=reporter(client), gaia_agent_id=agent_id)
+        return tracker
+
+    def test_blocked_run_posts_a_block_then_the_hand_off(self):
+        client = FakeClient()
+        self.run_with("blocked", client)
+        self.assertEqual([p[1] for p in client.posts], ["agentblock", "agentevent"])
+        self.assertEqual(client.posts[0][2]["reason"], "agent_blocked")
+        self.assertEqual(client.posts[1][2]["blockId"], "agentblock-1")
+
+    def test_needs_input_posts_only_the_hand_off(self):
+        client = FakeClient()
+        self.run_with("needs_input", client)
+        self.assertEqual([p[1] for p in client.posts], ["agentevent"])
+
+    def test_a_report_failure_never_fails_the_run(self):
+        client = FakeClient(fail=RuntimeError("gaia down"))
+        tracker = self.run_with("blocked", client)
+        self.assertEqual(len(tracker.handoffs), 1)
+
+    def test_an_address_review_block_is_a_review_fix(self):
+        client = FakeClient()
+        issue = make_issue(status_before_pickup="in_review")
+        self.dispatch(issue, [result("blocked")], reporter=reporter(client), gaia_agent_id="ag-1")
+        self.assertEqual(client.posts[0][2]["step"], "review_fix")
+
+    def test_an_agent_not_declared_in_gaia_reports_nothing(self):
+        client = FakeClient()
+        tracker = self.run_with("blocked", client, agent_id="")
+        self.assertEqual((client.posts, len(tracker.handoffs)), ([], 1))
+
+if __name__ == "__main__":
+    unittest.main()
