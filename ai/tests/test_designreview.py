@@ -125,6 +125,17 @@ class TreeBoundRecordTest(unittest.TestCase):
             self.assertEqual(reviewrecord.last("dev-tools")["engine"], "agy")
             self.assertEqual(reviewrecord.ship_line("dev-tools")[0], "DESIGN REVIEW: clean (agy)")
 
+    def test_the_engine_defaults_to_the_config_setting(self):
+        with mock.patch.object(designreview, "config", return_value={"designReviewEngine": "agy"}):
+            self.assertEqual(designreview.default_engine(), "agy")
+        with mock.patch.object(designreview, "config", return_value={}):
+            self.assertEqual(designreview.default_engine(), "claude")
+        with mock.patch.object(designreview, "config", return_value={"designReviewEngine": " Agy "}):
+            self.assertEqual(designreview.default_engine(), "agy")
+        with mock.patch.object(designreview, "config", return_value={"designReviewEngine": "x"}):
+            with self.assertRaises(AiError):
+                designreview.default_engine()
+
     def test_a_record_from_before_engines_is_claudes(self):
         reviewrecord.record("dev-tools", "tree-1", reviewrecord.verdict(CLEAN), CLEAN)
         path = reviewrecord._file("dev-tools")
