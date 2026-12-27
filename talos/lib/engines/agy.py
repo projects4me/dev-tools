@@ -394,7 +394,7 @@ class AntigravityEngine(Engine):
     name = "agy"
     label = "Antigravity (agy)"
     config_key = "agyBin"
-    kinds = ("issues", "ideas")        # events stay on Claude
+    kinds = ("issues", "ideas", "orchestrator")        # events stay on Claude
     local_only = True
     names_sessions = True
     needs_run_folder = True
@@ -454,6 +454,20 @@ class AntigravityEngine(Engine):
         return Launch(stdin=stdin, env=run_env(), read=read_output, on_line=on_line,
                       timeout=print_timeout_minutes(limits) * 60 + GRACE_SECONDS,
                       preflight=lambda env: rules_problem(agent, workspace) or login_problem(binary, env))
+
+    def single_command(self, binary, model, limits, role_prompt, schema_file, program):
+        """No budget cap (agy reports no cost) and the role prompt leads the prompt (single_launch); the one rule
+        lets `program` run, and agy denies anything else."""
+        allow, _ = permission_rules([f"Bash({program}:*)"])
+        return [os.fspath(binary), "-p=", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--json-schema", str(schema_file), "--model", model_slug(model),
+                "--print-timeout", f"{print_timeout_minutes(limits)}m",
+                "--settings", json.dumps({"permissions": {"allow": allow}}, separators=(",", ":"))]
+
+    def single_launch(self, binary, role_prompt, limits):
+        return Launch(stdin=lambda prompt: stdin_message(f"{role_prompt}\n\n---\n\n{prompt}"), env=run_env(),
+                      read=read_output, timeout=print_timeout_minutes(limits) * 60 + GRACE_SECONDS,
+                      preflight=lambda env: login_problem(binary, env))
 
     def check(self, binary):
         problem = login_problem(binary, {**os.environ, **run_env()})

@@ -12,7 +12,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib import db, registry, sessions  # noqa: E402
+from lib import db, engines, registry, sessions  # noqa: E402
+from lib.config import TalosError  # noqa: E402
+from lib.policy import RunLimits  # noqa: E402
+from lib.usage_pause import UsagePauses  # noqa: E402
 from lib.agamemnon import journal, limits, premise, triage  # noqa: E402
 from lib.orchestrator import policy  # noqa: E402
 from lib.orchestrator.keeper import BranchKeeper  # noqa: E402
@@ -264,25 +267,107 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(journal.incidents(open_only=True)[0]["id"], declined)
         self.assertEqual(self.tracker.handed, [(6, "in_review", OWNER)])
 
-    def test_the_session_command_allows_aga_only(self):
-        cmd = triage.command("claude", "sonnet", 40, 2.0, "role", {"type": "object"})
+    def limits(self, turns=40, cost=2.0):
+        return RunLimits(turns, cost)
+
+    def single(self, engine, model="sonnet"):
+        return engines.get(engine).single_command("bin", model, self.limits(), "role", triage.OUTCOME_SCHEMA, triage.AGA)
+
+    def test_the_claude_session_command_allows_aga_only(self):
+        cmd = self.single("claude")
+        schema = json.loads(triage.OUTCOME_SCHEMA.read_text(encoding="utf-8"))
+        self.assertEqual(cmd[:7], ["bin", "-p", "--model", "sonnet", "--output-format", "json", "--json-schema"])
+        self.assertEqual(json.loads(cmd[7]), schema)
+        self.assertEqual(cmd[cmd.index("--append-system-prompt") + 1], "role")
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(cmd[cmd.index("--allowedTools") + 1], "Bash(dev-tools/agamemnon/aga:*)")
         self.assertEqual(cmd[cmd.index("--tools") + 1], "Bash")
         self.assertIn("--strict-mcp-config", cmd)
         self.assertEqual((cmd[cmd.index("--max-turns") + 1], cmd[cmd.index("--max-budget-usd") + 1]), ("40", "2.0"))
         self.assertTrue(triage.OUTCOME_SCHEMA.is_file() and triage.ROLE_PROMPT.is_file())
 
+    def test_the_agy_session_command_allows_aga_only_and_has_no_budget(self):
+        cmd = self.single("agy", "sonnet")
+        self.assertEqual(cmd[:6], ["bin", "-p=", "--input-format", "stream-json", "--output-format", "stream-json"])
+        self.assertEqual(cmd[cmd.index("--json-schema") + 1], str(triage.OUTCOME_SCHEMA))
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-4-neon-high")       # a Claude model name: agy's default
+        self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "40m")
+        self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]),
+                         {"permissions": {"allow": ["command(dev-tools/agamemnon/aga)"]}})
+        self.assertNotIn("--max-budget-usd", cmd)
+        self.assertNotIn("--append-system-prompt", cmd)
+
+    def test_the_agy_role_prompt_leads_the_prompt(self):
+        launch = engines.get("agy").single_launch("agy", "ROLE", self.limits())
+        message = json.loads(launch.stdin("the packet"))
+        self.assertEqual(message["message"]["content"], "ROLE\n\n---\n\nthe packet")
+        self.assertIsNone(engines.get("claude").single_launch("claude", "ROLE", self.limits()))
+
+    def test_a_triage_result_from_the_agy_fixtures(self):
+        fixtures = Path(__file__).parent / "fixtures" / "agy"
+        raw = json.loads((fixtures / "json-success-schema.json").read_text(encoding="utf-8"))
+        raw["structured_output"] = {"outcome": "resolved", "summary": "re-ran CI", "comment": ""}
+        outcome, summary, _, cost = triage.parse(engines.get("agy").result(raw))
+        self.assertEqual((outcome, summary, cost), (triage.RESOLVED, "re-ran CI", 0.0))
+
+    def test_an_agy_denial_hands_the_issue_to_the_owner_with_why(self):
+        fixtures = Path(__file__).parent / "fixtures" / "agy"
+        raw = json.loads((fixtures / "json-denied-action.json").read_text(encoding="utf-8"))
+        outcome, summary, comment, _ = triage.parse(engines.get("agy").result(raw))
+        self.assertEqual(outcome, triage.OWNER)
+        self.assertIn("agy denied", summary)
+        self.assertIn("no permission rule", comment)
+
+    def launched_session(self, engine, fallback="", paused=(), settings=None, raw=None):
+        """Run the real launcher against a fake runner; returns (cmd, launch kwargs, result) of its one run."""
+        runs = []
+        pauses = UsagePauses()
+        for name in paused:
+            pauses.of(name).hit(None)
+        agent = SimpleNamespace(name="agamemnon", orchestration=SimpleNamespace(aga_max_turns=5, aga_max_cost_usd=1.0))
+        choice = registry.EngineChoice(engine, fallback, settings or {})
+
+        def run(cmd, env, name, issue, text, cwd=None, launch=None):
+            runs.append((cmd, env, launch))
+            return raw, Path("log")
+        launch = triage.launcher(agent, lambda: choice, lambda e: f"/bin/{e.name}", Path("."), run, pauses)
+        return launch("text", "opus", 7, 5469), runs, pauses
+
     def test_the_session_bash_cap_outlasts_test_base(self):
         # test-base / lint-base run `ai test` for up to limits.TEST_TIMEOUT; the session's Bash call must not be cut
         # off first (Claude's default cap is 600 s), and needs no timeout argument from the model to wait that long.
-        runs = []
-        settings = SimpleNamespace(aga_max_turns=5, aga_max_cost_usd=1.0)
-        triage.launcher("claude", "agamemnon", settings, Path("."),
-                        lambda cmd, env, *a, **kw: runs.append(env))("text", "opus", 7, 5469)
-        env = runs[0]
+        _, runs, _ = self.launched_session("claude")
+        env = runs[0][1]
         self.assertEqual(env["AGA_INCIDENT"], "7")
         for key in ("BASH_MAX_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS"):
             self.assertGreater(int(env[key]), limits.TEST_TIMEOUT * 1000, key)
+
+    def test_the_launcher_builds_the_agent_engines_command(self):
+        _, runs, _ = self.launched_session("agy")
+        cmd, _, launch = runs[0]
+        self.assertEqual(cmd[0], "/bin/agy")
+        self.assertIsNotNone(launch)
+        _, runs, _ = self.launched_session("claude")
+        self.assertEqual(runs[0][0][:2], ["/bin/claude", "-p"])
+        self.assertEqual(runs[0][0][runs[0][0].index("--model") + 1], "opus")
+
+    def test_an_engines_model_setting_picks_the_agy_model(self):
+        _, runs, _ = self.launched_session("agy", settings={"agy": {"model_default": "gemini-x"}})
+        self.assertEqual(runs[0][0][runs[0][0].index("--model") + 1], "gemini-x")
+
+    def test_a_usage_limit_pauses_that_engine_only(self):
+        raw = {"conversation_id": "c", "status": "ERROR", "error": "quota",
+               "agy_error": {"status": "RESOURCE_EXHAUSTED"}}
+        (result, _), _, pauses = self.launched_session("agy", fallback="claude", raw=raw)
+        self.assertTrue(result["is_error"])
+        self.assertTrue(pauses.of("agy").active)
+        self.assertFalse(pauses.of("claude").active)
+
+    def test_a_paused_engine_runs_the_fallback_and_without_one_fails_the_session(self):
+        _, runs, _ = self.launched_session("agy", fallback="claude", paused=("agy",))
+        self.assertEqual(runs[0][0][0], "/bin/claude")
+        with self.assertRaises(TalosError):
+            self.launched_session("agy", paused=("agy",))
 
     # -- where the orchestrator offers incidents -------------------------------------------
 
