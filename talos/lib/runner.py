@@ -34,6 +34,18 @@ def merge_settings(*parts):
     return merged
 
 
+def with_allowed_commands(settings, commands):
+    """`settings` with the agent's allowedCommands added to permissions.allow, after what the repo settings give
+    (no duplicates). The settings given are not changed."""
+    if not isinstance(commands, (list, tuple)) or not commands:
+        return settings
+    permissions = dict(settings.get("permissions") or {})
+    allow = permissions.get("allow")
+    allow = list(allow) if isinstance(allow, list) else []
+    permissions["allow"] = allow + [c for c in commands if c not in allow]
+    return {**settings, "permissions": permissions}
+
+
 def build_command(claude, agent, model, session_id=None, new_session_id=None, limits=None, mcp=None, memory=None,
                   guard=None, extra_settings=None):
     """The `claude -p` argv. Kept separate so it can be checked without running anything.
@@ -73,6 +85,7 @@ def build_command(claude, agent, model, session_id=None, new_session_id=None, li
         cmd += ["--strict-mcp-config", "--mcp-config", str(mcp)]
     settings = merge_settings(extra_settings or {}, memory_settings(memory) if memory else {},
                               runtime_hook.settings(guard) if guard else {})
+    settings = with_allowed_commands(settings, getattr(agent, "allowed_commands", None))
     if settings:
         cmd += ["--settings", json.dumps(settings, separators=(",", ":"))]
     if session_id:

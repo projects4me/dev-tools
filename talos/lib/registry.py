@@ -124,6 +124,7 @@ class Agent:
     engine: str = engines.DEFAULT       # the coding-agent CLI its runs use (engines/: "claude")
     fallback_engine: str = ""           # the engine runs go to while `engine` is paused on a usage limit ("" = none)
     engine_settings: dict = field(default_factory=dict)   # engine -> Agent fields its runs use (agent.json `engines`)
+    allowed_commands: list = field(default_factory=list)   # Gaia agent's allowedCommands: added to the session's permissions.allow
     allow_commands: tuple = ()          # programs an agy run may also start (engines.agy.allowCommands)
     dispatch: str = "status"            # "status": works issues assigned to it by their status (actions);
                                         # "workflow": runs the Run agent steps Gaia's workflows send it (workflow_steps.py)

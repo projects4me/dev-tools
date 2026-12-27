@@ -632,6 +632,11 @@ class Dispatcher:
                        priced.usd, reported, stats, log_path.name if log_path else None, session_id=new_session)
         log(f"#{number} {outcome}: {summary} ({priced.text}, {stats['turns']} turns, "
             f"peak context {stats['peak_context_tokens'] // 1000}K, log {log_name})", self.agent.name)
+        refused = block_reports.refused_commands(result)
+        if refused and not step:
+            log(f"#{number} permission refused: {'; '.join(refused)}", self.agent.name)
+            if outcome not in ("blocked", "escalate"):    # a blocked run reports one block, with the refusal in it
+                self._report_block(issue, block_reports.refusal_reason(refused), log_path)
         changed, diff_log = self._runtime_changes(number, guard, runtime_before, log_path)
         if changed:
             if outcome == policy.LIMITED:
@@ -684,7 +689,8 @@ class Dispatcher:
             title = "needs your input" if outcome == "needs_input" else "is blocked"
             block_id = None
             if outcome == "blocked" and not step:
-                block_id = self._report_block(issue, reason or "agent_blocked", log_path)
+                block_id = self._report_block(issue, (block_reports.refusal_reason(refused) if refused
+                                                      else reason or "agent_blocked"), log_path)
             self._hand_off(number, outcome, f"{self.agent.display_name} {title}", comment or summary,
                            reason=reason or ("agent_needs_input" if outcome == "needs_input" else "agent_blocked"),
                            detail=policy.handback_detail(result), step=step, report=(issue, block_id))
