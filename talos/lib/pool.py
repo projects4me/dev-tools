@@ -143,6 +143,11 @@ class Gate:
             self._changed()
             return lease
 
+    def held(self):
+        """The leases out now."""
+        with self._cond:
+            return list(self._leases)
+
     def release(self, lease):
         with self._cond:
             if lease in self._leases:

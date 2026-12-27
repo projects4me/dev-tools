@@ -236,6 +236,10 @@ class Dispatcher:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"verdict": verdict, "since": since}), encoding="utf-8")
 
+    def held_leases(self):
+        """The runs holding a lease now (the health report reads the ones with a test slot)."""
+        return self._gate.held()
+
     def stop(self):
         """Release workers waiting out a usage-limit or Docker hold."""
         self._stopped.set()
