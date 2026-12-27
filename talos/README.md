@@ -92,6 +92,22 @@ hand-copied secret (Gaia rbac decisions D-066, D-068, D-070), the first step tow
   memory and saved again on the next check when the write fails. Rotation
   needs the Serviceclient id from the enrollment delivery; without it Talos logs once and keeps the secret.
 
+### Blocks and hand-offs reported to Gaia (`lib/block_reports.py`)
+
+An agent declared in Gaia reports what happened to Gaia's `agentblock` and `agentevent` records (Agent runtime
+AR-006), posted as Talos' service client (the runtime Gaia knows), in addition to the comments:
+
+- **A run that ends `blocked`** (any handback reason, `base_test_failed` included, and a run that changed the runtime
+  copy) posts an `agentblock`: the issue, the agent, the step (`implement`, or `review_fix` on an address-review run),
+  the reason, and the last 8 KB of the run log with tokens, passwords and secret-looking assignments masked. Gaia
+  classifies the block and computes its signature. No `blockerIssueId` yet: Agamemnon files the base blocker after the
+  handback, so Talos has none at report time.
+- **A hand-off to a person after a run** (`needs_input`, `blocked`, `failed`) posts an `agentevent` of kind
+  `handed_off` (with `blockId` after a reported block). One Gaia refused is reported when the retry goes through.
+  The iteration-limit hand-off is not reported.
+- A failed report is logged (`block not reported to Gaia: ...`) and never fails or delays the run. Agents from
+  `agent.json` (no Gaia agent id) and workflow steps report nothing.
+
 ### Agents declared in Gaia
 
 Talos asks Gaia which agents it may run instead of naming them locally (D-067, D-069; `lib/gaia_agents.py`).

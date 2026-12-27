@@ -86,7 +86,7 @@ class DispatcherTest(unittest.TestCase):
         for p in self.patches:
             p.stop()
 
-    def dispatch(self, issue, outcomes, holder=None, **agent_overrides):
+    def dispatch(self, issue, outcomes, holder=None, reporter=None, **agent_overrides):
         tracker = StubTracker(issue)
         replies = iter(outcomes)
 
@@ -106,7 +106,7 @@ class DispatcherTest(unittest.TestCase):
 
         with mock.patch.object(dispatcher_mod.runner, "run", fake_run), \
                 mock.patch.object(dispatcher_mod.runner, "build_command", fake_build):
-            d = dispatcher_mod.Dispatcher(make_agent(**agent_overrides), tracker, "claude")
+            d = dispatcher_mod.Dispatcher(make_agent(**agent_overrides), tracker, "claude", reporter=reporter)
             if holder is not None:
                 holder["d"] = d
             return d.handle(42), tracker

@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lib import repo_sync_timer
-from lib import container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
+from lib import block_reports, container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
 from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
@@ -140,7 +140,7 @@ def _update_runtime():
     runtime_copy.update(WORKSPACE, LOCAL_DIR, say=log)
 
 
-def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, router=None):
+def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, router=None, reporter=None):
     """Start an issues agent: its dispatcher, its Hermes listener and, for workflow dispatch, its step runner.
     With a `router` (the runtime's run-request socket) the step runner takes its requests from it, not from a
     socket of its own. Returns (dispatcher, the calls that stop its intake)."""
@@ -149,7 +149,8 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
                             collector=lambda issue: gc_workspaces(only=issue), merge_route=merge_route,
                             docker_free=lambda: free_docker(agent, tracker), idle_free=lambda: free_idle(agent),
                             docker_pause=lambda: pause_heaviest(agent), docker_resume=lambda names: unpause(agent, names),
-                            repo_settings=cfg.get("repoSettings"), binaries=engines.Binaries(cfg, claude))
+                            repo_settings=cfg.get("repoSettings"), binaries=engines.Binaries(cfg, claude),
+                            reporter=reporter)
     hermes = (cfg["hermesUrl"], cfg.get("nodeBin", "node"), cfg.get("reconnectSeconds", 10))
     steps = None
     if agent.dispatch == "workflow":    # Gaia's workflows say what to run: no assignments, only Run agent steps
@@ -222,7 +223,8 @@ def _gaia_agents(cfg, claude, identity, args):
         visible, skipped = tracker.visible_projects(wanted)
         agent = gaia_agents.keep_visible(agent, visible, skipped)
         tracker.agent = agent
-        _, stoppers = _start_issues_agent(agent, tracker, cfg, claude, False, router=router)
+        _, stoppers = _start_issues_agent(agent, tracker, cfg, claude, False, router=router,
+                                         reporter=block_reports.Reporter(identity.gaia, agent.name))
         return gaia_agents.AgentRun(agent, token, stoppers, tuple(visible),
                                     lambda: tuple(tracker.visible_projects(wanted)[0]))
 
