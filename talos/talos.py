@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lib import health_report, repo_sync_timer
-from lib import block_reports, container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
+from lib import block_reports, block_retries, container, db, delegated_tokens, drain, docker_free, docker_state, gaia_agents, policy, runner, runtime_requests, service_identity, sessions, workflow_steps, workspace_gc, workspaces
 from lib import runs as run_log
 from lib.agamemnon import journal as agamemnon_journal
 from lib.agamemnon import undo as agamemnon_undo
@@ -146,10 +146,12 @@ def _update_runtime():
     runtime_copy.update(WORKSPACE, LOCAL_DIR, say=log)
 
 
-def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, router=None, reporter=None):
+def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, router=None, reporter=None,
+                        service_gaia=None):
     """Start an issues agent: its dispatcher, its Hermes listener and, for workflow dispatch, its step runner.
     With a `router` (the runtime's run-request socket) the step runner takes its requests from it, not from a
-    socket of its own. Returns (dispatcher, the calls that stop its intake)."""
+    socket of its own, and with `service_gaia` (the service client's gaia-mcp client) Gaia's block retries for the
+    agent come through it too (block_retries.py). Returns (dispatcher, the calls that stop its intake)."""
     dispatcher = Dispatcher(agent, tracker, claude, dry_run=dry_run,
                             mcp=mcp_config(STATE_DIR / agent.name / "mcp.json", agent.gaia_env, agent.env),
                             collector=lambda issue: gc_workspaces(only=issue), merge_route=merge_route,
@@ -166,11 +168,18 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
     else:
         listener = Listener(agent, tracker, [policy.ASSIGNEE_EVENT, policy.STATUS_EVENT], dispatcher.on_event,
                             dispatcher.reconcile, *hermes)
+    retrier = (block_retries.Retrier(agent, tracker, dispatcher, service_gaia)
+               if router and service_gaia and agent.gaia_agent_id else None)
     started = []                        # a failed start stops what it had started, so no thread is left behind
     try:
         dispatcher.recover_interrupted()
         dispatcher.start()
         started.append(dispatcher.stop)
+        if retrier:
+            retrier.start()
+            started.append(retrier.stop)
+            started.append(router.register_retrier(retrier))
+            retrier.catch_up()          # the runtime's socket may be connected already: no on_ready for this agent
         if steps:
             steps.recover_interrupted()
             steps.start()
@@ -190,6 +199,8 @@ def _start_issues_agent(agent, tracker, cfg, claude, dry_run, merge_route=None, 
     stoppers = [steps.stop] if steps else []
     if steps and router:
         stoppers.append(lambda: router.unregister(steps))
+    if retrier:
+        stoppers += [lambda: router.unregister_retrier(retrier), retrier.stop]
     return dispatcher, stoppers + [listener.stop, dispatcher.stop]
 
 
@@ -230,7 +241,8 @@ def _gaia_agents(cfg, claude, identity, args):
         agent = gaia_agents.keep_visible(agent, visible, skipped)
         tracker.agent = agent
         _, stoppers = _start_issues_agent(agent, tracker, cfg, claude, False, router=router,
-                                         reporter=block_reports.Reporter(identity.gaia, agent.name))
+                                         reporter=block_reports.Reporter(identity.gaia, agent.name),
+                                         service_gaia=identity.gaia)
         return gaia_agents.AgentRun(agent, token, stoppers, tuple(visible),
                                     lambda: tuple(tracker.visible_projects(wanted)[0]))
 

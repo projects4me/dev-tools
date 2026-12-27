@@ -189,11 +189,23 @@ class Dispatcher:
 
     def submit(self, number, source, reconcile=False):
         """Queue an issue once; repeats while it is queued or running are dropped."""
+        return self._submit(number, source, reconcile)
+
+    def retry_block(self, number, block_id, source):
+        """Gaia asked to retry a block on the issue (agent.retry.requested, block_retries.py): queue the issue as an
+        assignment would be, the block stored with it so the run's hand-on resolves it in Gaia. False when the issue is
+        already queued or running: that run is not the retry, so nothing is stored or queued."""
+        return self._submit(number, source, False, before=lambda: sessions.update(
+            self.agent.name, number, gaia_block=str(block_id), gaia_retrying=True))
+
+    def _submit(self, number, source, reconcile, before=None):
         with self._lock:
             if number in self._pending:
                 log(f"#{number} already queued or running ({source})", self.agent.name)
                 return False
             self._pending.add(number)
+        if before:
+            before()
         self._queue.put(None, (number, source, reconcile))      # ranked when a worker takes it, see _rank
         log(f"#{number} queued ({source})", self.agent.name)
         return True
@@ -315,6 +327,8 @@ class Dispatcher:
     # -- one job -----------------------------------------------------------------------------
 
     def handle(self, number, reconcile=False):
+        if reconcile and self._waits_for_gaia(number):
+            return None
         issue = self.tracker.issue(number)
         dependencies = issue.get("dependsOn") or []
         try:
@@ -679,22 +693,30 @@ class Dispatcher:
         if outcome == policy.PR_OPENED:
             pr = policy.read_pr(result)
             if pr and repo:
-                return self._route_pr(issue, repo, pr)
+                routed = self._route_pr(issue, repo, pr)
+                if routed == policy.PR_OPENED:
+                    self._report_retry_handed_on(issue)
+                return routed
             outcome, summary = "failed", f"reported pr_opened without a PR number: {summary}"
 
         if outcome == "done":
             review_run = issue.get("status_before_pickup") == "in_review" and not step   # a reviewer's changes
             if review_run:
                 self._hand_back_after_review(number)
+            if not step:
+                self._report_retry_handed_on(issue)
             self._check_handed_back(number, log_name, step)
             if review_run:
                 self._back_to_merge_loop(issue, repo)
         elif outcome in ("needs_input", "blocked"):
             title = "needs your input" if outcome == "needs_input" else "is blocked"
-            block_id = None
+            block = None
             if outcome == "blocked" and not step:
-                block_id = self._report_block(issue, (block_reports.refusal_reason(refused) if refused
-                                                      else reason or "agent_blocked"), log_path)
+                block = self._report_block(issue, (block_reports.refusal_reason(refused) if refused
+                                                   else reason or "agent_blocked"), log_path)
+            if block and block.retried_by_gaia:
+                return self._leave_for_gaia_retry(issue, block, comment or summary)
+            block_id = block.id if block else None
             self._hand_off(number, outcome, f"{self.agent.display_name} {title}", comment or summary,
                            reason=reason or ("agent_needs_input" if outcome == "needs_input" else "agent_blocked"),
                            detail=policy.handback_detail(result), step=step, report=(issue, block_id))
@@ -738,7 +760,7 @@ class Dispatcher:
         """The run changed the tooling it ran on: whatever it reported, the issue goes to a person as blocked."""
         number = issue["number"]
         items = "".join(f"<li><code>{html.escape(line)}</code></li>" for line in found)
-        block_id = None if step else self._report_block(issue, "runtime_changed", runner.LOG_DIR / log_name)
+        block = None if step else self._report_block(issue, "runtime_changed", runner.LOG_DIR / log_name)
         self._hand_off(number, "blocked", f"{self.agent.display_name}: changed the tooling in place",
                        f"<p>The run changed the runtime copy of dev-tools (<code>{workspaces.RUNTIME_NAME}</code>), "
                        f"the tooling Talos and its agents run on:</p><ul>{items}</ul>"
@@ -747,8 +769,47 @@ class Dispatcher:
                        f"or have branches checked out in place: it only changes through <code>p4m runtime "
                        f"update</code>, and a fault in dev-tools becomes a dev-tools issue. Runs in parallel share "
                        f"the copy, so check the diff belongs to this issue.</p>", escaped=True, step=step,
-                       report=(issue, block_id))
+                       report=(issue, block.id if block else None))
         return "blocked"
+
+    def _leave_for_gaia_retry(self, issue, block, body):
+        """A block Gaia retries on time (contention, service_down; Agent runtime D-004): the issue stays with the agent
+        in its status, so Gaia's timer may retry it (agent.retry.requested) or escalate it to the agent's sponsor.
+        Talos neither hands it off nor retries it itself; the comment says what happens next."""
+        number = issue["number"]
+        log(f"#{number} blocked ({block.block_class}): left with the agent, Gaia retries block {block.id}",
+            self.agent.name)
+        sessions.update(self.agent.name, number, gaia_block=str(block.id), gaia_retrying=False)
+        try:
+            self._comment(number, f"{self.agent.display_name} is blocked ({block.block_class}), Gaia retries it",
+                          f"<p>{html.escape(str(body or ''))}</p><p>The block is a {html.escape(block.block_class)} "
+                          f"block, so the issue stays with {html.escape(self.agent.display_name)}: Gaia retries it "
+                          f"on time and hands it to the agent's sponsor when the retries run out. Nothing is needed "
+                          f"from you.</p>", escaped=True)
+        except TalosError as e:
+            log(f"#{number} block comment failed: {e}", self.agent.name)
+        return "blocked"
+
+    def _waits_for_gaia(self, number):
+        """The issue was left for Gaia to retry its block and Gaia has not asked yet: a reconcile does not run it
+        (only retry_block does, or a person's change to the issue)."""
+        state = sessions.get(self.agent.name, number)
+        if state.get("gaia_block") and not state.get("gaia_retrying"):
+            log(f"#{number} skipped: left for Gaia to retry block {state['gaia_block']}", self.agent.name)
+            return True
+        return False
+
+    def _report_retry_handed_on(self, issue):
+        """A run that retried a Gaia block (retry_block) and handed the issue on resolves the block: the hand-off
+        event names it. Other runs' successful hand-ons are not reported."""
+        state = sessions.get(self.agent.name, issue["number"])
+        if state.get("gaia_block") and state.get("gaia_retrying"):
+            self._report_handoff(issue, state["gaia_block"])
+        self._forget_gaia_block(issue["number"])
+
+    def _forget_gaia_block(self, number):
+        """The issue left the agent: no block of it is Gaia's to retry any more."""
+        sessions.update(self.agent.name, number, gaia_block="", gaia_retrying=False)
 
     def _route_pr(self, issue, repo, pr):
         """The PR is open with the hand-off deferred: hand the issue to its merger (auto-merge milestones) or the
@@ -824,7 +885,7 @@ class Dispatcher:
         return bool(self.reporter and not self.dry_run and self.agent.gaia_agent_id)
 
     def _report_block(self, issue, reason, log_path):
-        """Report a blocked run to Gaia's agentblock; returns the block id, or None (not reported)."""
+        """Report a blocked run to Gaia's agentblock; returns the block_reports.ReportedBlock, or None (not reported)."""
         if not self._reporting():
             return None
         step = "review_fix" if issue.get("status_before_pickup") == "in_review" else "implement"
@@ -850,8 +911,11 @@ class Dispatcher:
             log(f"#{number} dry run, would hand off: status '{status}', assign {self.agent.handoff_to}",
                 self.agent.name)
             return
-        sessions.update(self.agent.name, number, handoff_reason=reason, handoff_at=_iso(_now()),
-                        handoff_detail=json.dumps(detail) if detail else None)
+        state = sessions.update(self.agent.name, number, handoff_reason=reason, handoff_at=_iso(_now()),
+                                handoff_detail=json.dumps(detail) if detail else None)
+        if report and not report[1] and state.get("gaia_block") and state.get("gaia_retrying"):
+            report = (report[0], state["gaia_block"])       # a retry run handed on: its block is resolved too
+        self._forget_gaia_block(number)
         try:
             self._comment(number, title, body, escaped)
             self.tracker.hand_off(number, status, self.agent.handoff_to)

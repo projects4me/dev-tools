@@ -208,6 +208,8 @@ MIGRATIONS = (
     ("issues", "engine", "TEXT"),                 # the engine (engines/) that made session_id; NULL: told by last_model
     ("records", "engine", "TEXT"),                # the same for a record's session
     ("runs", "engine", "TEXT"),                   # the engine the run was made with; NULL: told by model
+    ("issues", "gaia_block", "TEXT"),             # a block Gaia retries (block_retries.py): the issue waits for it
+    ("issues", "gaia_retrying", "INTEGER DEFAULT 0"),   # Gaia asked to retry gaia_block: the queued or running run does
 )
 
 _init_lock = threading.Lock()

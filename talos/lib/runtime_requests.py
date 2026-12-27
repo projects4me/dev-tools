@@ -4,11 +4,14 @@ runners, instead of one socket per agent.
 
 The envelope carries ids only (the step, not the agent), so the request goes to every agent this runtime runs; each
 runner reads the step and skips one that isn't its own, and the step's claim decides between runtimes. With no agent
-running here the request is ignored."""
+running here the request is ignored.
+
+The same socket takes Gaia's block retries, `agent.retry.requested` (block_retries.py): each goes to the retrier of
+the agent it names (by Gaia agent id); one for an agent not running here is ignored."""
 
 import threading
 
-from . import workflow_steps
+from . import block_retries, workflow_steps
 from .config import log
 from .hermes import Listener
 
@@ -17,14 +20,17 @@ NAME = "talos-runtime"
 
 
 def intents():
-    return [{"projectId": RUNTIMES_SCOPE, "eventName": workflow_steps.STEP_EVENT}]
+    return [{"projectId": RUNTIMES_SCOPE, "eventName": workflow_steps.STEP_EVENT},
+            {"projectId": RUNTIMES_SCOPE, "eventName": block_retries.EVENT}]
 
 
 class Router:
-    """The step runners of the agents running here, and the listener events and reconnects go through."""
+    """The step runners and block retriers of the agents running here, and the listener events and reconnects go
+    through."""
 
     def __init__(self):
         self._runners = {}
+        self._retriers = {}
         self._lock = threading.Lock()
 
     def register(self, runner):
@@ -42,7 +48,31 @@ class Router:
         with self._lock:
             return list(self._runners.values())
 
+    def register_retrier(self, retrier):
+        """Take Gaia's block retries for this agent; returns the call that stops that."""
+        with self._lock:
+            self._retriers[retrier.agent_id] = retrier
+        return lambda: self.unregister_retrier(retrier)
+
+    def unregister_retrier(self, retrier):
+        with self._lock:
+            if self._retriers.get(retrier.agent_id) is retrier:
+                del self._retriers[retrier.agent_id]
+
+    def retriers(self):
+        with self._lock:
+            return list(self._retriers.values())
+
     def on_event(self, envelope):
+        retry = block_retries.request_of(envelope)
+        if retry is not None:
+            with self._lock:
+                retrier = self._retriers.get(retry["agentId"])
+            if retrier is None:
+                log(f"retry of block {retry['blockId']} ignored: agent {retry['agentId']} does not run here", NAME)
+            else:
+                retrier.request(retry)
+            return
         sid = workflow_steps.step_id(envelope)
         if sid is None:
             return
@@ -53,12 +83,15 @@ class Router:
             runner.submit(sid, "runtimes")
 
     def on_ready(self, project_ids=None):
-        """(Re)connected: each agent picks up the steps requested while the socket was down."""
+        """(Re)connected: each agent picks up the steps requested and the blocks Gaia set retry_due while the socket
+        was down."""
         for runner in self.runners():
             try:
                 runner.reconcile()
             except Exception as e:      # noqa: BLE001  (one agent's reconcile never skips the others)
                 log(f"reconcile failed: {e}", runner.agent.name)
+        for retrier in self.retriers():
+            retrier.catch_up()
 
 
 class _Runtime:
