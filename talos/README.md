@@ -108,6 +108,33 @@ AR-006), posted as Talos' service client (the runtime Gaia knows), in addition t
 - A failed report is logged (`block not reported to Gaia: ...`) and never fails or delays the run. Agents from
   `agent.json` (no Gaia agent id) and workflow steps report nothing.
 
+### Gaia retries reported blocks (`lib/block_retries.py`)
+
+Gaia decides when a reported block is retried (Agent runtime AR-004, D-004), and Talos no longer retries such blocks
+itself:
+
+- **A `contention` or `service_down` block** (the class in Gaia's answer to the report) is not handed off. The issue
+  stays assigned to the agent in its status, with a comment ("... is blocked (contention), Gaia retries it"). So it
+  never reaches Agamemnon's holds and retries (`hold-until-docker`, `hold-until-tomorrow`). Gaia's timer either
+  publishes `agent.retry.requested` or, once its caps are reached, escalates the issue to the agent's sponsor.
+  The block is kept in the issue's session row (`gaia_block`), so a reconcile (start, reconnect) does not re-run the
+  issue while it waits for Gaia; a person's change to the issue still runs it.
+- **`agent.retry.requested`** `{blockId, issueId, agentId, attempt}` comes in on the runtime's `runtimes` socket
+  (`lib/runtime_requests.py`), and goes to the retrier of the agent it names. The retrier reads the block (it must
+  still be this agent's and `retry_due`, so a repeated or late request does nothing), checks that the issue is still
+  assigned to the agent, moves the block to `retrying` and queues the issue on the agent's dispatcher (same agent,
+  branch and resumed session, with the status's own action; `gaia_retrying` marks the run as the retry). If the move
+  fails, nothing is queued: the block stays `retry_due` for the next catch-up. If the issue is already queued or
+  running, that run is not the retry: the block is moved back to `retry_due`.
+- **Catch-up:** when an agent starts and whenever the socket reconnects, the agent's blocks Gaia left `retry_due` are
+  read and retried the same way (Hermes keeps no history).
+- **The retry's outcome** is reported as usual. A new block report is the retry failing (Gaia counts it and plans the
+  next retry). A run that hands the issue on (`done`, a PR routed, or a hand-off such as `needs_input`) posts a
+  `handed_off` event naming the block, which Gaia resolves as `retried_ok`.
+- Every other block (`broken`, `other`, no class, or one Gaia could not be told about) is handed off as before. So
+  Agamemnon's triage, holds, `ci_fix` and `conflict_fix` flows still cover it, and they still cover agents from
+  `agent.json`, which report nothing.
+
 ### Agents declared in Gaia
 
 Talos asks Gaia which agents it may run instead of naming them locally (D-067, D-069; `lib/gaia_agents.py`).

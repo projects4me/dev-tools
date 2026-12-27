@@ -15,14 +15,19 @@ from test_policy import make_issue  # noqa: E402
 
 
 class FakeClient:
-    def __init__(self, fail=None):
-        self.posts, self.fail = [], fail
+    """Gaia's answer to a block report carries the class it gave the block (block_class)."""
+
+    def __init__(self, fail=None, block_class="broken"):
+        self.posts, self.fail, self.block_class = [], fail, block_class
 
     def request(self, method, path, params=None, body=None):
         if self.fail:
             raise self.fail
         self.posts.append((method, path, body["data"]["attributes"]))
-        return {"data": {"id": f"{path}-1", "attributes": body["data"]["attributes"]}}
+        answer = dict(body["data"]["attributes"])
+        if path == "agentblock" and self.block_class:
+            answer["class"] = self.block_class
+        return {"data": {"id": f"{path}-1", "attributes": answer}}
 
     @staticmethod
     def flatten(payload):
@@ -44,11 +49,17 @@ class ReporterTest(unittest.TestCase):
 
     def test_block_is_posted_with_its_detail(self):
         client = FakeClient()
-        block_id = reporter(client).block(ISSUE, "ag-1", "implement", "base_test_failed", "tail")
-        self.assertEqual(block_id, "agentblock-1")
+        block = reporter(client).block(ISSUE, "ag-1", "implement", "base_test_failed", "tail")
+        self.assertEqual(block, block_reports.ReportedBlock("agentblock-1", "broken"))
+        self.assertFalse(block.retried_by_gaia)
         self.assertEqual(client.posts, [("POST", "agentblock", {
             "issueId": "iss-1", "agentId": "ag-1", "step": "implement", "reason": "base_test_failed",
             "detail": "tail"})])
+
+    def test_contention_and_service_down_blocks_are_retried_by_gaia(self):
+        for block_class, retried in (("contention", True), ("service_down", True), ("other", False), ("", False)):
+            block = reporter(FakeClient(block_class=block_class)).block(ISSUE, "ag-1", "implement", "r")
+            self.assertEqual((block.block_class, block.retried_by_gaia), (block_class, retried))
 
     def test_unknown_step_is_other_and_empty_tail_falls_back_to_the_reason(self):
         client = FakeClient()
@@ -107,9 +118,20 @@ class DispatcherReportTest(unittest.TestCase):
     setUp, tearDown, dispatch = (test_dispatcher.DispatcherTest.setUp, test_dispatcher.DispatcherTest.tearDown,
                                  test_dispatcher.DispatcherTest.dispatch)
 
-    def run_with(self, outcome, client, agent_id="ag-1"):
+    def run_with(self, outcome, client, agent_id="ag-1", retrying=None):
+        """One run; `retrying` is the Gaia block the run retries (Dispatcher.retry_block)."""
         issue = make_issue()
-        _, tracker = self.dispatch(issue, [result(outcome)], reporter=reporter(client), gaia_agent_id=agent_id)
+        init = test_dispatcher.dispatcher_mod.Dispatcher.__init__
+
+        def init_retrying(d, *args, **kwargs):
+            init(d, *args, **kwargs)
+            if retrying:
+                test_dispatcher.dispatcher_mod.sessions.update(d.agent.name, 42, gaia_block=retrying,
+                                                               gaia_retrying=True)
+
+        with mock.patch.object(test_dispatcher.dispatcher_mod.Dispatcher, "__init__", init_retrying):
+            self.outcome, tracker = self.dispatch(issue, [result(outcome)], reporter=reporter(client),
+                                                  gaia_agent_id=agent_id)
         return tracker
 
     def test_blocked_run_posts_a_block_then_the_hand_off(self):
@@ -118,6 +140,61 @@ class DispatcherReportTest(unittest.TestCase):
         self.assertEqual([p[1] for p in client.posts], ["agentblock", "agentevent"])
         self.assertEqual(client.posts[0][2]["reason"], "agent_blocked")
         self.assertEqual(client.posts[1][2]["blockId"], "agentblock-1")
+
+    def test_a_block_gaia_retries_stays_with_the_agent(self):
+        """AR-004: Talos neither hands a contention or service_down block off (so Agamemnon never holds or retries
+        it) nor retries it itself; the issue stays assigned to the agent for Gaia's timer."""
+        for block_class in block_reports.RETRIED_CLASSES:
+            client = FakeClient(block_class=block_class)
+            tracker = self.run_with("blocked", client)
+            self.assertEqual(self.outcome, "blocked")
+            self.assertEqual(tracker.handoffs, [])
+            self.assertEqual(tracker._issue["assignee"], test_dispatcher.AGENT_ID)
+            self.assertEqual([p[1] for p in client.posts], ["agentblock"])     # no hand-off event either
+            self.assertIn(f"Agent Odysseus is blocked ({block_class}), Gaia retries it", tracker.comments)
+            self.assertEqual(len(self.calls), 1)        # one run: no retry of Talos' own
+            self.calls.clear()
+
+    def test_a_block_gaia_does_not_retry_is_handed_off(self):
+        for block_class in ("broken", "other", ""):
+            tracker = self.run_with("blocked", FakeClient(block_class=block_class))
+            self.assertEqual(len(tracker.handoffs), 1)
+
+    def test_a_retry_that_hands_the_issue_on_resolves_its_block(self):
+        client = FakeClient()
+        self.run_with("done", client, retrying="blk-7")
+        self.assertEqual(client.posts, [("POST", "agentevent", {
+            "issueId": make_issue()["id"], "agentId": "ag-1", "kind": "handed_off", "blockId": "blk-7"})])
+
+    def test_a_retry_that_needs_input_resolves_its_block_with_the_hand_off(self):
+        client = FakeClient()
+        self.run_with("needs_input", client, retrying="blk-7")
+        self.assertEqual([p[2].get("blockId") for p in client.posts], ["blk-7"])
+
+    def test_a_reconcile_skips_an_issue_left_for_gaia_until_gaia_asks(self):
+        """A contention or service_down block leaves the issue with the agent; a reconnect must not re-run it."""
+        client = FakeClient(block_class="contention")
+        holder = {}
+        self.dispatch(make_issue(), [result("blocked")], holder=holder, reporter=reporter(client),
+                      gaia_agent_id="ag-1")
+        d = holder["d"]
+        self.assertIsNone(d.handle(42, reconcile=True))
+        self.assertEqual(len(self.calls), 1)
+        test_dispatcher.dispatcher_mod.sessions.update(d.agent.name, 42, gaia_retrying=True)   # retry_block
+        self.assertFalse(d._waits_for_gaia(42))
+
+    def test_retry_block_stores_nothing_while_the_issue_is_queued(self):
+        holder = {}
+        self.dispatch(make_issue(), [result("done")], holder=holder)
+        d = holder["d"]
+        d._pending.add(42)
+        self.assertFalse(d.retry_block(42, "blk-1", "test"))
+        self.assertFalse(test_dispatcher.dispatcher_mod.sessions.get(d.agent.name, 42).get("gaia_block"))
+
+    def test_a_run_that_retries_nothing_reports_no_hand_on(self):
+        client = FakeClient()
+        self.run_with("done", client)
+        self.assertEqual(client.posts, [])
 
     def test_needs_input_posts_only_the_hand_off(self):
         client = FakeClient()
